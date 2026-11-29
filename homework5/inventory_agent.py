@@ -81,7 +81,8 @@ def validate_model_access(model) -> None:
 
 
 def connect_model(model_name: str, api_key: str) -> ChatOpenAI:
-    model = ChatOpenAI(model=model_name, api_key=api_key, timeout=30, max_retries=1)
+    model = ChatOpenAI(model=model_name, api_key=api_key, timeout=30, max_retries=1,
+                       use_responses_api=True if model_name == 'gpt-6-luna' else None)
     try:
         validate_model_access(model)
     except Exception:

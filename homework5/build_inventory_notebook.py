@@ -30,7 +30,7 @@ Run setup, the two application code cells, and the connection cell. Then choose 
 
 Add these Colab Secrets and grant this notebook access to them.
 
-- `OPENAI_API_KEY` and `OPENAI_MODEL` for a model that supports tool calling
+- `OPENAI_API_KEY` and `OPENAI_MODEL` (set the model value to `gpt-6-luna`)
 - `SUPABASE_URL` and `SUPABASE_KEY` for the existing `club-chatbot` project and its service role
 - `SUPABASE_DB_URI` for the same project's Session pooler on port `5432` with `sslmode=require` or stronger
 

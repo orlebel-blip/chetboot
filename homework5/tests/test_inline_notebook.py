@@ -10,11 +10,14 @@ from sys import argv, executable, modules
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 from uuid import UUID
 
 import nbformat
+import httpx
 import psycopg
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_openai import ChatOpenAI
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
@@ -179,6 +182,24 @@ def second_process(thread):
 
 
 class NotebookTests(TestCase):
+    def test_luna_probe_uses_responses_endpoint(self):
+        from inventory_agent import connect_model
+
+        def respond(request):
+            self.assertEqual(request.url.path, '/v1/responses')
+            return httpx.Response(200, json={
+                'id': 'resp_probe', 'object': 'response', 'created_at': 0, 'status': 'completed',
+                'model': 'gpt-6-luna', 'output': [{
+                    'id': 'fc_probe', 'type': 'function_call', 'status': 'completed',
+                    'call_id': 'call_probe', 'name': 'inventory_tool_access_probe', 'arguments': '{}',
+                }],
+            })
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            with patch('inventory_agent.ChatOpenAI', side_effect=lambda **kwargs: ChatOpenAI(http_client=client, **kwargs)):
+                model = connect_model('gpt-6-luna', 'test-placeholder')
+                model.root_client.close()
+
     def test_notebook_structure_and_syntax(self):
         notebook = nbformat.read(NOTEBOOK, as_version=4)
         nbformat.validate(notebook)
