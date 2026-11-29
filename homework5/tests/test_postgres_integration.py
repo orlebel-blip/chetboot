@@ -55,13 +55,17 @@ class PostgresTests(TestCase):
             with self.assertRaisesRegex(errors.InvalidParameterValue, 'idempotency_payload_changed'), connection.transaction():
                 draft(connection, run_id, 'west', 'rollback-smoke', 'paper', 120)
             snapshot_query = 'select public.inventory_planning_snapshot(%s)'
-            self.assertEqual(connection.execute(snapshot_query, (run_id,)).fetchone()[0]['receipts'], [])
+            draft_snapshot = connection.execute(snapshot_query, (run_id,)).fetchone()[0]
+            self.assertEqual(draft_snapshot['receipts'], [])
+            self.assertEqual((draft_snapshot['products'][0]['on_hand'], draft_snapshot['products'][0]['on_order']), (160, 0))
             send_query = 'select public.inventory_send_order(%s, %s)'
             params = (run_id, order['id'])
             sent = connection.execute(send_query, params).fetchone()[0]
             self.assertEqual(connection.execute(send_query, params).fetchone()[0], sent)
             self.assertEqual(connection.execute(snapshot_query, (run_id,)).fetchone()[0]['receipts'],
                              [{'sku': 'paper', 'due_on': '2026-03-04', 'quantity': 100}])
+            sent_product = connection.execute(snapshot_query, (run_id,)).fetchone()[0]['products'][0]
+            self.assertEqual((sent_product['on_hand'], sent_product['on_order']), (160, 100))
             receive_query = 'select public.inventory_receive_due(%s)'
             self.assertEqual(connection.execute(receive_query, (run_id,)).fetchone()[0], 0)
             connection.execute('reset role')
@@ -70,7 +74,9 @@ class PostgresTests(TestCase):
             connection.execute('set local role service_role')
             self.assertEqual(connection.execute(receive_query, (run_id,)).fetchone()[0], 1)
             self.assertEqual(connection.execute(receive_query, (run_id,)).fetchone()[0], 0)
-            self.assertEqual(connection.execute(snapshot_query, (run_id,)).fetchone()[0]['receipts'], [])
+            received = connection.execute(snapshot_query, (run_id,)).fetchone()[0]
+            self.assertEqual(received['receipts'], [])
+            self.assertEqual((received['products'][0]['on_hand'], received['products'][0]['on_order']), (260, 0))
             connection.rollback()
             self.assertFalse(connection.execute('select exists(select from inventory.purchase_orders where idempotency_key=%s)',
                                                 ('rollback-smoke',)).fetchone()[0])
@@ -85,9 +91,11 @@ class PostgresTests(TestCase):
                 run_id = connection.execute("select inventory.reset_demo('injection')").fetchone()[0]
                 with self.assertRaisesRegex(errors.InvalidParameterValue, 'invalid_quantity_or_fields'), connection.transaction():
                     draft(connection, run_id, 'north', 'fractional', 'paper', 100.5)
-                draft(connection, run_id, 'north', 'first', 'paper', 1000)
                 with self.assertRaisesRegex(errors.InvalidParameterValue, 'cumulative_cap_exceeded'), connection.transaction():
-                    draft(connection, run_id, 'west', 'split', 'paper', 220)
+                    draft(connection, run_id, 'north', 'oversize', 'paper', 10000)
+                draft(connection, run_id, 'north', 'first', 'paper', 700)
+                with self.assertRaisesRegex(errors.InvalidParameterValue, 'cumulative_cap_exceeded'), connection.transaction():
+                    draft(connection, run_id, 'west', 'split', 'paper', 700)
                 self.assertEqual(connection.execute('select count(*) from inventory.purchase_orders').fetchone()[0], 1)
 
     def test_concurrent_budget_enforcement(self):

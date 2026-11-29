@@ -21,8 +21,7 @@ def generate():
         compile(source, cell_id, 'exec')
         cells.append(make.new_code_cell(source, id=cell_id))
 
-    pins = [line for line in (ROOT / 'requirements.txt').read_text(encoding='utf-8').splitlines()
-            if line and not line.startswith('nbformat==')]
+    pins = (ROOT / 'requirements.lock').read_text(encoding='utf-8').splitlines()
     markdown('intro', '''
 # Inventory agent
 
