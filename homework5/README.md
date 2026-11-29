@@ -10,7 +10,7 @@ The planner ranks SKUs by their first projected shortage, considers arrivals by 
 
 ## Deployment and tests
 
-The planning snapshot requires the SQL in `migrations/pending_inventory_planning_snapshot.sql` to be reviewed and applied to the existing project. It adds a service-role-only read RPC that returns Stage 1's snapshot together with sent, unreceived order lines and their due dates.
+The planning snapshot was deployed to `club-chatbot` as migration `20261129093943`. The versioned SQL in `migrations/20261129093943_inventory_planning_snapshot.sql` adds a service-role-only read RPC that returns Stage 1's snapshot together with sent, unreceived order lines and their due dates.
 
 ```text
 python -m pip install -r requirements.txt

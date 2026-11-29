@@ -7,7 +7,7 @@ from os import getenv
 from typing import Annotated, Any
 
 from langchain_core.tools import StructuredTool
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, create_model
 from typing_extensions import TypedDict
 
 
@@ -450,4 +450,10 @@ class InventoryService:
                    self.estimate_demand, self.calculate_eoq, self.reorder_point, self.predict_stockout,
                    self.order_total_cost, self.plan_orders, self.create_purchase_order, self.send_purchase_order,
                    self.log_decision)
-        return [StructuredTool.from_function(method) for method in methods]
+        tools = []
+        for method in methods:
+            tool = StructuredTool.from_function(method)
+            schema = tool.get_input_schema()
+            tool.args_schema = create_model(schema.__name__, __base__=schema, __config__=ConfigDict(extra='forbid'))
+            tools.append(tool)
+        return tools

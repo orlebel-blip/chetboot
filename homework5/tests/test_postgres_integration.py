@@ -42,7 +42,7 @@ class PostgresTests(TestCase):
                 exists = connection.execute('select 1 from pg_roles where rolname = %s', (role,)).fetchone()
                 if not exists:
                     connection.execute(sql.SQL('create role {} {}').format(sql.Identifier(role), sql.SQL(attributes)))
-            for migration in ('20261129091345_inventory_stage1.sql', 'pending_inventory_planning_snapshot.sql'):
+            for migration in ('20261129091345_inventory_stage1.sql', '20261129093943_inventory_planning_snapshot.sql'):
                 connection.execute((MIGRATIONS / migration).read_text(encoding='utf-8-sig'))
 
     def test_rpc_idempotency_receipts_and_rollback(self):

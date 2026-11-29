@@ -181,6 +181,13 @@ class InventoryTests(TestCase):
         tool = tools['create_purchase_order']
         self.assertEqual(set(tool.args), {'supplier', 'idempotency_key', 'lines'})
         valid = {'supplier': 'west', 'idempotency_key': 'test-key', 'lines': [line('paper', 100)]}
+        forbidden = {'sql', 'client_key', 'budget', 'budget_override', 'quantity_cap', 'quantity_cap_override'}
+        for model_tool in tools.values():
+            self.assertTrue(forbidden.isdisjoint(model_tool.args))
+            self.assertFalse(model_tool.get_input_schema().model_json_schema()['additionalProperties'])
+        for field in forbidden:
+            with self.subTest(field=field), self.assertRaises(ValidationError):
+                tool.invoke(valid | {field: 'unrecognized input'})
         for invalid_line in [line('paper', 100.5), line('paper', '100'), line('paper', 100) | {'price': '0'}]:
             with self.assertRaises(ValidationError):
                 tool.invoke(valid | {'lines': [invalid_line]})
