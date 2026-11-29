@@ -2,7 +2,7 @@
 
 ## Run status
 
-The local checks below exercised deterministic tools, PostgreSQL validation and a scripted LangGraph conversation. The five GPT-6 Luna runs in Colab are **outstanding**. Colab displayed the GitHub notebook execution warning and automatic review declined the action to run it. No model calls, live scenario resets, or live orders were performed in this stage.
+The local checks below exercised deterministic tools, PostgreSQL validation and a scripted LangGraph conversation. The five GPT-6 Luna scenario runs in Colab are **outstanding**. On November 29, 2026, the connected Colab runtime displayed “OpenAI tool calling and the deployed inventory checkpoint schema are ready.” This confirms startup and the tool-calling probe. The Chrome window then became minimized before scenario execution could begin. A live database preflight showed zero inventory orders, zero inventory decisions, and zero inventory checkpoints. Last week’s checkpoint tables still held 68 checkpoints, 66 blobs, 90 writes, and 10 migration records. No live scenario result was observed.
 
 | Scenario | Prompt and observable acceptance checks | Local evidence | Live result |
 |---|---|---|---|
