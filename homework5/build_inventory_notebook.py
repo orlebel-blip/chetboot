@@ -64,33 +64,16 @@ def colab_secret(name):
 
 
 def connect_colab_session():
-    url = colab_secret('SUPABASE_URL')
-    key = colab_secret('SUPABASE_KEY')
-    dsn = colab_secret('SUPABASE_DB_URI')
-    check_project_settings(url, dsn)
-    model = connect_model(colab_secret('OPENAI_MODEL'), colab_secret('OPENAI_API_KEY'))
-    connection = None
-    client = None
-    try:
-        connection = open_checkpoint_connection(dsn)
-        try:
-            service, client = connect_inventory(url, key)
-            service.list_inventory()
-            graph = build_inventory_graph(model, service, connection)
-        except Exception:
-            raise RuntimeError('Could not initialize the inventory RPC client. Check SUPABASE_URL and the service-role key.') from None
-    except Exception:
-        if connection is not None:
-            connection.close()
-        if client is not None:
-            client.postgrest.aclose()
-        model.root_client.close()
-        raise
-    return connection, service, client, model, graph
+    return connect_session(colab_secret('SUPABASE_URL'), colab_secret('SUPABASE_KEY'),
+                           colab_secret('SUPABASE_DB_URI'), colab_secret('OPENAI_MODEL'),
+                           colab_secret('OPENAI_API_KEY'))
 
 
-db, inventory, supabase_client, model, graph = connect_colab_session()
-thread_id = None
+if 'session_cleanup' in globals() and session_cleanup is not None:
+    session_cleanup.close()
+db = inventory = graph = session_cleanup = None
+db, inventory, graph, session_cleanup = connect_colab_session()
+thread_id = globals().get('thread_id')
 last_turn = []
 print('OpenAI tool calling and the deployed inventory checkpoint schema are ready.')
 ''')
@@ -166,17 +149,19 @@ if DAYS_TO_ADVANCE is not None:
     print('Orders received:', inventory.receive_due())
 ''')
 
-    markdown('close-heading', '## Close connections')
+    markdown('close-heading', '## Close connections\n\nSet the switch to `True` when finished. Leave it `False` during Run all.')
     code('close', '''
-db.close()
-supabase_client.postgrest.aclose()
-model.root_client.close()
-print('Connections closed. Keep the thread ID to restore the conversation later.')
+CLOSE_SESSION = False
+
+if CLOSE_SESSION and session_cleanup is not None:
+    session_cleanup.close()
+    db = inventory = graph = session_cleanup = None
+    print('Connections closed. Keep the thread ID to restore the conversation later.')
 ''')
 
     notebook = make.new_notebook(cells=cells, metadata={
         'kernelspec': {'name': 'python3', 'display_name': 'Python 3', 'language': 'python'},
-        'language_info': {'name': 'python', 'version': '3.12'},
+        'language_info': {'name': 'python', 'version': '3.13'},
         'colab': {'provenance': []},
     })
     nbformat.validate(notebook)

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from importlib.metadata import version
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
 
 import psycopg
+from httpx import Timeout
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import StructuredTool
@@ -81,7 +83,9 @@ def validate_model_access(model) -> None:
 
 
 def connect_model(model_name: str, api_key: str) -> ChatOpenAI:
-    model = ChatOpenAI(model=model_name, api_key=api_key, timeout=30, max_retries=1,
+    # This pinned adapter creates a fresh transport for an httpx.Timeout object.
+    # A numeric timeout would use its process-wide cached HTTP client.
+    model = ChatOpenAI(model=model_name, api_key=api_key, timeout=Timeout(30), max_retries=1,
                        use_responses_api=True if model_name == 'gpt-6-luna' else None)
     try:
         validate_model_access(model)
@@ -137,6 +141,24 @@ def connect_inventory(url: str, key: str):
                                 postgrest_client_timeout=15, postgrest_client_retry=False)
     client = create_client(url, key, options=options)
     return InventoryService(client), client
+
+
+def connect_session(url: str, key: str, dsn: str, model_name: str, api_key: str):
+    """Return the resources and their cleanup stack after all startup checks pass."""
+    check_project_settings(url, dsn)
+    with ExitStack() as cleanup:
+        model = connect_model(model_name, api_key)
+        cleanup.callback(model.root_client.close)
+        connection = open_checkpoint_connection(dsn)
+        cleanup.callback(connection.close)
+        try:
+            service, client = connect_inventory(url, key)
+            cleanup.callback(client.postgrest.aclose)
+            service.list_inventory()
+        except Exception:
+            raise RuntimeError('Could not initialize the inventory RPC client. Check SUPABASE_URL and the service-role key.') from None
+        graph = build_inventory_graph(model, service, connection)
+        return connection, service, graph, cleanup.pop_all()
 
 
 def current_demo(connection) -> dict:

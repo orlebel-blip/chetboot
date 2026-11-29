@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from unittest.mock import Mock
 from uuid import UUID
 
 import nbformat
@@ -182,6 +183,40 @@ def second_process(thread):
 
 
 class NotebookTests(TestCase):
+    def test_session_cleanup_and_reconnection(self):
+        from inventory_agent import connect_session
+
+        models = []
+        databases = [Mock(), Mock(), Mock()]
+        clients = [Mock(), Mock(), Mock()]
+        services = [Mock(), Mock(), Mock()]
+        services[1].list_inventory.side_effect = RuntimeError('test RPC failure')
+
+        def probe(model):
+            self.assertFalse(model.root_client.is_closed())
+            models.append(model)
+
+        with (patch('inventory_agent.check_project_settings'),
+              patch('inventory_agent.validate_model_access', side_effect=probe),
+              patch('inventory_agent.open_checkpoint_connection', side_effect=databases),
+              patch('inventory_agent.connect_inventory', side_effect=zip(services, clients)),
+              patch('inventory_agent.build_inventory_graph')):
+            _, _, _, first = connect_session('url', 'key', 'dsn', 'gpt-6-luna', 'test-placeholder')
+            first.close()
+            first.close()
+            with self.assertRaisesRegex(RuntimeError, 'Could not initialize the inventory RPC client'):
+                connect_session('url', 'key', 'dsn', 'gpt-6-luna', 'test-placeholder')
+            _, _, _, third = connect_session('url', 'key', 'dsn', 'gpt-6-luna', 'test-placeholder')
+            with third:
+                self.assertTrue(models[0].root_client.is_closed())
+                self.assertTrue(models[1].root_client.is_closed())
+                self.assertFalse(models[2].root_client.is_closed())
+
+        self.assertTrue(all(model.root_client.is_closed() for model in models))
+        for database, client in zip(databases, clients):
+            database.close.assert_called_once_with()
+            client.postgrest.aclose.assert_called_once_with()
+
     def test_luna_probe_uses_responses_endpoint(self):
         from inventory_agent import connect_model
 
