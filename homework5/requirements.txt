@@ -1,1 +1,7 @@
+httpx==0.28.1
+langchain-core==1.8.5
 langgraph-checkpoint-postgres==3.0.5
+psycopg[binary]==3.3.9
+pydantic==2.14.4
+supabase==2.34.1
+typing-extensions==4.16.0
