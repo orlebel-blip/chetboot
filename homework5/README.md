@@ -18,3 +18,9 @@ python -m unittest discover -s tests -v
 ```
 
 The PostgreSQL integration tests run only when `TEST_DATABASE_URL` is explicitly set. It must identify a disposable empty PostgreSQL 17 database and a test user able to create the Supabase role equivalents on that instance. The suite refuses a database with existing application schemas or objects. It installs the test schema into that database and checks concurrent requests with two independent connections. Use a fresh database for each run.
+
+## Stage 3 Colab notebook
+
+`inventory_agent_colab.ipynb` embeds the inventory service and the explicit LangGraph application. Regenerate it after editing either source with `python build_inventory_notebook.py`. The generated artifact contains pinned installs and unexecuted cells. In Colab, grant access to the five named secrets, connect, then explicitly select a scenario or restore a saved thread ID. The connection uses the installed checkpoint schema and checks its migration versions at startup.
+
+Set `NOTEBOOK_TEST_DATABASE_URL` to a separate empty loopback PostgreSQL database to enable the notebook integration test. The test validates the notebook, runs its inline application with a scripted model in an isolated Python process, and restores the same thread in a second process. It uses local PostgreSQL RPCs and makes no OpenAI calls.

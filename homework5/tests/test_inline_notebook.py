@@ -1,0 +1,222 @@
+"""Validate and execute the notebook's inline graph in isolated subprocesses."""
+
+from contextlib import redirect_stdout
+from importlib.util import find_spec
+from io import StringIO
+from os import getenv
+from pathlib import Path
+from subprocess import run
+from sys import argv, executable, modules
+from tempfile import TemporaryDirectory
+from types import ModuleType, SimpleNamespace
+from unittest import TestCase, skipUnless
+from uuid import UUID
+
+import nbformat
+import psycopg
+from langchain_core.messages import AIMessage, ToolMessage
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
+from psycopg.types.json import Jsonb
+
+
+ROOT = Path(__file__).resolve().parents[1]
+NOTEBOOK = ROOT / 'inventory_agent_colab.ipynb'
+TEST_URL = getenv('NOTEBOOK_TEST_DATABASE_URL')
+
+
+class ScriptedModel:
+    def __init__(self, turns):
+        self.turns = iter(turns)
+
+    def bind_tools(self, tools):
+        self.tools = {tool.name for tool in tools}
+        return self
+
+    def invoke(self, messages):
+        return next(self.turns)(messages)
+
+
+class LocalRpcClient:
+    functions = {
+        'inventory_planning_snapshot': ('p_run_id',),
+        'inventory_create_draft': ('p_run_id', 'p_supplier', 'p_key', 'p_lines'),
+        'inventory_send_order': ('p_run_id', 'p_order_id'),
+        'inventory_record_decision': ('p_run_id', 'p_details'),
+    }
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.lose_draft_response = False
+
+    def rpc(self, name, parameters):
+        def execute():
+            arguments = [parameters[key] for key in self.functions[name]]
+            arguments = [Jsonb(value) if isinstance(value, (dict, list)) else value for value in arguments]
+            statement = sql.SQL('select public.{}({}) as result').format(
+                sql.Identifier(name), sql.SQL(', ').join(sql.Placeholder() for _ in arguments))
+            response = self.connection.execute(statement, arguments).fetchone()['result']
+            if name == 'inventory_create_draft' and self.lose_draft_response:
+                self.lose_draft_response = False
+                raise TimeoutError('Test transport lost the reply after commit')
+            return SimpleNamespace(data=response)
+
+        return SimpleNamespace(execute=execute)
+
+
+def inline_source():
+    assert find_spec('inventory_agent') is None and find_spec('inventory_service') is None
+    module = ModuleType('isolated_notebook')
+    modules[module.__name__] = module
+    notebook = nbformat.read(NOTEBOOK, as_version=4)
+    for cell in notebook.cells:
+        if cell.id in ('inventory-service', 'inventory-graph'):
+            exec(compile(cell.source, cell.id, 'exec'), module.__dict__)
+    return module
+
+
+def call(name, args, call_id):
+    return AIMessage(content='', tool_calls=[{'name': name, 'args': args, 'id': call_id}])
+
+
+def first_process():
+    app = inline_source()
+    probe = ScriptedModel([lambda _: call('inventory_tool_access_probe', {}, 'probe')])
+    app.validate_model_access(probe)
+    try:
+        app.validate_model_access(ScriptedModel([lambda _: AIMessage(content='No tool call')]))
+    except RuntimeError as error:
+        assert 'required tool call' in str(error)
+    else:
+        raise AssertionError('The access probe accepted a message without a tool call')
+
+    with app.open_checkpoint_connection(TEST_URL) as connection:
+        demo = app.current_demo(connection)
+        thread = app.new_thread_id(demo)
+        client = LocalRpcClient(connection)
+        service = app.InventoryService(client)
+        draft = {'supplier': 'west', 'idempotency_key': 'disruption:west',
+                 'lines': [{'sku': 'paper', 'quantity': 100}]}
+
+        def analysis_reply(messages):
+            assert messages[-1].status == 'error' and 'analysis-only' in messages[-1].content
+            return AIMessage(content='Analysis completed without an order.')
+
+        def correct_key(messages):
+            assert messages[-1].status == 'error' and 'disruption:west' in messages[-1].content
+            client.lose_draft_response = True
+            return call('create_purchase_order', draft, 'lost-reply')
+
+        def reconcile(messages):
+            assert messages[-1].status == 'error' and 'may have completed' in messages[-1].content
+            assert 'disruption:west' in messages[0].content
+            return call('create_purchase_order', draft, 'matching-retry')
+
+        def send(messages):
+            rows = app.order_summary(connection, demo['run_id'])
+            assert len(rows) == 1 and messages[-1].status == 'success'
+            return call('send_purchase_order', {'order_id': str(rows[0]['id'])}, 'send')
+
+        def record(messages):
+            assert_message(messages[-1], '2026-03-04')
+            return call('log_decision', {'details': {
+                'evidence': 'North quoted 21 days.', 'rationale': 'West arrives by March 4.',
+                'excluded_sales_ids': {}, 'lead_time_overrides': {'north': 21},
+            }}, 'decision')
+
+        model = ScriptedModel([
+            lambda _: call('get_supplier_messages', {}, 'supplier-message'),
+            lambda messages: (assert_message(messages[-1], '21 days') or call('create_purchase_order', draft, 'blocked')),
+            analysis_reply,
+            lambda _: call('create_purchase_order', draft | {'idempotency_key': 'different-key'}, 'wrong-key'),
+            correct_key, reconcile, send, record,
+            lambda _: AIMessage(content='Simulated West order sent.'),
+        ])
+        graph = app.build_inventory_graph(model, service, connection)
+        assert len(model.tools) == 13 and not {'reset_scenario', 'advance_clock', 'receive_due'} & model.tools
+        trace = StringIO()
+        with redirect_stdout(trace):
+            app.run_turn(graph, connection, thread, 'Analyze the supplier delay.')
+            assert app.order_summary(connection, demo['run_id']) == []
+            messages = app.run_turn(graph, connection, thread, 'Replenish paper using West.', allow_replenishment=True)
+        for marker in ('Agent:', 'Tool call:', 'Tool result'):
+            assert marker in trace.getvalue()
+        outcome = app.audit_outcome(connection, demo['run_id'])
+        assert len(outcome['orders']) == 1
+        assert all(app.scenario_checks(connection, thread, outcome, messages).values())
+        print(f'THREAD={thread}')
+
+
+def assert_message(message, evidence):
+    assert isinstance(message, ToolMessage) and evidence in message.content
+
+
+def second_process(thread):
+    app = inline_source()
+    with app.open_checkpoint_connection(TEST_URL) as connection:
+        service = app.InventoryService(LocalRpcClient(connection))
+
+        def follow_up(messages):
+            assert any(message.content == 'Simulated West order sent.' for message in messages)
+            assert any(isinstance(message, ToolMessage) and message.name == 'send_purchase_order' for message in messages)
+            assert 'existing_orders' in messages[0].content and 'disruption:west' in messages[0].content
+            return AIMessage(content='The earlier West order is still in the conversation.')
+
+        graph = app.build_inventory_graph(ScriptedModel([follow_up]), service, connection)
+        with redirect_stdout(StringIO()):
+            restored = app.restore_conversation(graph, thread)
+            assert restored[-1].content == 'Simulated West order sent.'
+            app.run_turn(graph, connection, thread, 'What did you order earlier?')
+        assert len(app.order_summary(connection, UUID(thread.split(':')[1]))) == 1
+        connection.execute("select inventory.reset_demo('disruption')")
+        assert app.new_thread_id(app.current_demo(connection)) != thread
+        try:
+            app.run_turn(graph, connection, thread, 'Try writing against the prior run.')
+        except RuntimeError as error:
+            assert 'previous scenario run' in str(error)
+        else:
+            raise AssertionError('A prior run could still execute turns after reset')
+
+
+class NotebookTests(TestCase):
+    def test_notebook_structure_and_syntax(self):
+        notebook = nbformat.read(NOTEBOOK, as_version=4)
+        nbformat.validate(notebook)
+        cells = {cell.id: cell for cell in notebook.cells if cell.cell_type == 'code'}
+        self.assertTrue({'install', 'configure', 'reset', 'scenario', 'outcomes', 'restore', 'follow-up', 'receive', 'close'} <= cells.keys())
+        for cell in cells.values():
+            compile(cell.source, cell.id, 'exec')
+            self.assertEqual(cell.outputs, [])
+            self.assertIsNone(cell.execution_count)
+        self.assertEqual(cells['inventory-service'].source, (ROOT / 'inventory_service.py').read_text(encoding='utf-8').strip())
+        self.assertEqual(cells['inventory-graph'].source, (ROOT / 'inventory_agent.py').read_text(encoding='utf-8')
+                         .replace('from inventory_service import InventoryService\n', '').strip())
+
+    @skipUnless(TEST_URL, 'Configure a fresh local PostgreSQL NOTEBOOK_TEST_DATABASE_URL')
+    def test_cold_process_reconnection(self):
+        self.assertIn(conninfo_to_dict(TEST_URL).get('host'), {'localhost', '127.0.0.1', '::1'})
+        with psycopg.connect(TEST_URL) as connection:
+            self.assertTrue(connection.execute("""select not exists (
+                select from pg_namespace where nspname not in ('information_schema','public') and nspname !~ '^pg_'
+            ) and not exists (select from pg_depend where refclassid='pg_namespace'::regclass
+                and refobjid='public'::regnamespace)""").fetchone()[0], 'Notebook test database must be empty')
+            for role in ('anon', 'authenticated', 'service_role'):
+                if not connection.execute('select 1 from pg_roles where rolname = %s', (role,)).fetchone():
+                    connection.execute(sql.SQL('create role {}').format(sql.Identifier(role)))
+            for migration in sorted((ROOT / 'migrations').glob('*.sql')):
+                connection.execute(migration.read_text(encoding='utf-8-sig'))
+
+        with TemporaryDirectory() as empty_directory:
+            command = [executable, '-I', str(Path(__file__).resolve())]
+            first = run([*command, 'write'], cwd=empty_directory, capture_output=True, text=True, timeout=45)
+            self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+            thread = next(line.removeprefix('THREAD=') for line in first.stdout.splitlines() if line.startswith('THREAD='))
+            second = run([*command, 'restore', thread], cwd=empty_directory, capture_output=True, text=True, timeout=45)
+            self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
+
+
+if __name__ == '__main__':
+    if argv[1] == 'write':
+        first_process()
+    elif argv[1] == 'restore':
+        second_process(argv[2])
