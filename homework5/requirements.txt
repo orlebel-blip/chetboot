@@ -1,4 +1,5 @@
 httpx==0.28.1
+ipywidgets==8.1.9
 langchain-core==1.8.5
 langchain-openai==1.8.5
 langgraph==1.2.24

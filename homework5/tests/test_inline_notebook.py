@@ -239,7 +239,9 @@ class NotebookTests(TestCase):
         notebook = nbformat.read(NOTEBOOK, as_version=4)
         nbformat.validate(notebook)
         cells = {cell.id: cell for cell in notebook.cells if cell.cell_type == 'code'}
-        self.assertTrue({'install', 'configure', 'reset', 'scenario', 'outcomes', 'restore', 'follow-up', 'receive', 'close'} <= cells.keys())
+        self.assertTrue({'install', 'configure', 'scenario-panel', 'reset', 'scenario', 'outcomes', 'restore',
+                         'follow-up', 'receive', 'close'} <= cells.keys())
+        self.assertNotIn('from inventory_agent import ', cells['scenario-panel'].source)
         for cell in cells.values():
             compile(cell.source, cell.id, 'exec')
             self.assertEqual(cell.outputs, [])

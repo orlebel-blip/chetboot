@@ -24,3 +24,12 @@ The PostgreSQL integration tests run only when `TEST_DATABASE_URL` is explicitly
 `inventory_agent_colab.ipynb` embeds the inventory service and the explicit LangGraph application. Regenerate it after editing either source with `python build_inventory_notebook.py`. The generated artifact contains pinned installs and unexecuted cells. In Colab, grant access to the five named secrets, connect, then explicitly select a scenario or restore a saved thread ID. The connection uses the installed checkpoint schema and checks its migration versions at startup.
 
 Set `NOTEBOOK_TEST_DATABASE_URL` to a separate empty loopback PostgreSQL database to enable the notebook integration test. The test validates the notebook, runs its inline application with a scripted model in an isolated Python process, and restores the same thread in a second process. It uses local PostgreSQL RPCs and makes no OpenAI calls.
+
+## Run the five scenarios in Colab
+
+1. Open the current notebook from GitHub. Keep the five existing Colab Secrets enabled for this notebook and choose **Runtime → Run all**. Initialization does not run a scenario or reset inventory.
+2. In **Run and review scenarios**, select a scenario and read its original instructor prompt. Check **Confirm reset of the inventory demo**, click **Reset Scenario**, and wait for the ready message.
+3. Click **Run Scenario** and keep this notebook connected until it finishes. The report displays orders and budget, PASS or FAIL checks, and expandable tool inputs and outputs. Text-based checks look for evidence in the final response. Review that evidence if a wording-sensitive check fails.
+4. Repeat for each scenario. The panel keeps completed runs, including reruns, across demo resets in the same runtime. Use **Download Report** to save a standalone HTML evidence file before restarting or disconnecting. Submit the cleared GitHub notebook and the downloaded report separately.
+
+If the panel is blank, finish the setup and connection cells, then run the panel cell again. If an execution ends without a confirmed response, inspect the reported orders before attempting a new run. The original technical cells remain available below the panel.

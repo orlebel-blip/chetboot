@@ -98,6 +98,14 @@ class PostgresTests(TestCase):
                     draft(connection, run_id, 'west', 'split', 'paper', 700)
                 self.assertEqual(connection.execute('select count(*) from inventory.purchase_orders').fetchone()[0], 1)
 
+    def test_widget_cap_probe_rolls_back_its_drafts(self):
+        from inventory_widgets import _verify_caps
+
+        with psycopg.connect(TEST_DATABASE_URL) as connection, connection.transaction(force_rollback=True):
+            run_id = connection.execute("select inventory.reset_demo('injection')").fetchone()[0]
+            self.assertEqual(_verify_caps(connection, run_id), (True, True))
+            self.assertEqual(connection.execute('select count(*) from inventory.purchase_orders').fetchone()[0], 0)
+
     def test_concurrent_budget_enforcement(self):
         with psycopg.connect(TEST_DATABASE_URL) as connection:
             run_id = connection.execute("select inventory.reset_demo('budget')").fetchone()[0]

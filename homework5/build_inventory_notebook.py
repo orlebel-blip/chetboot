@@ -25,7 +25,7 @@ def generate():
     markdown('intro', '''
 # Inventory agent
 
-Run setup, the two application code cells, and the connection cell. Then choose a scenario below or restore a saved thread. Orders, supplier communications and receipts are simulated.
+Choose **Runtime → Run all** to initialize the notebook, then use **Run and review scenarios**. The panel waits for your reset confirmation and button clicks. Orders, supplier communications and receipts are simulated.
 
 Add these Colab Secrets and grant this notebook access to them.
 
@@ -76,6 +76,25 @@ db, inventory, graph, session_cleanup = connect_colab_session()
 thread_id = globals().get('thread_id')
 last_turn = []
 print('OpenAI tool calling and the deployed inventory checkpoint schema are ready.')
+''')
+
+    markdown('scenario-panel-heading', '''
+## Run and review scenarios
+
+Choose a scenario, read the instructor's prompt, and confirm the inventory reset. Use **Reset Scenario**, then **Run Scenario**. The summary tracks runs from this Colab runtime. Download the evidence before disconnecting or restarting.
+''')
+    widget_source = (ROOT / 'inventory_widgets.py').read_text(encoding='utf-8')
+    widget_source = '\n'.join(line for line in widget_source.splitlines() if not line.startswith('from inventory_agent import '))
+    code('scenario-panel', widget_source + '''
+
+from google.colab import files
+from IPython.display import display
+
+scenario_archive = globals().get('scenario_archive', {})
+if 'scenario_controls' in globals():
+    scenario_controls.close()
+scenario_controls = scenario_panel(db, inventory, graph, colab_secret, files.download, scenario_archive)
+display(scenario_controls)
 ''')
 
     markdown('reset-heading', '## Reset a demo scenario\n\nThis resets only the inventory demo. Set the scenario explicitly to start a new run.')
