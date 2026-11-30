@@ -182,7 +182,8 @@ if CLOSE_SESSION and session_cleanup is not None:
     print('Connections closed. Keep the thread ID to restore the conversation later.')
 ''')
 
-    notebook = make.new_notebook(cells=cells, metadata={
+    close_cells = cells[-2:]
+    notebook = make.new_notebook(cells=cells[:-2], metadata={
         'kernelspec': {'name': 'python3', 'display_name': 'Python 3', 'language': 'python'},
         'language_info': {'name': 'python', 'version': '3.13'},
         'colab': {'provenance': []},
@@ -222,7 +223,8 @@ display(technical_controls)
 '''
     compile(ui, 'technical-tests', 'exec')
     panel = make.new_code_cell(ui, id='technical-tests')
-    assets = {'notebook_base': base, 'notebook_tail': [section, panel], 'tests/__init__.py': ''}
+    tail = [section, panel, *close_cells]
+    assets = {'notebook_base': base, 'notebook_tail': tail, 'tests/__init__.py': ''}
     paths = [ROOT / name for name in ('inventory_service.py', 'inventory_agent.py', 'inventory_widgets.py',
              'inventory_technical.py', 'verify_stage1.sql')]
     paths += sorted((ROOT / 'migrations').glob('*.sql'))
@@ -231,7 +233,7 @@ display(technical_controls)
         assets[path.relative_to(ROOT).as_posix()] = path.read_text(encoding='utf-8-sig')
     bundle = b64encode(gzip.compress(json.dumps(assets, ensure_ascii=False).encode(), mtime=0)).decode()
     notebook.cells.extend([make.new_code_cell('TECHNICAL_BUNDLE = ' + repr(bundle), id='technical-bundle',
-                           metadata={'cellView': 'form'}), section, panel])
+                           metadata={'cellView': 'form'}), *tail])
     nbformat.validate(notebook)
     return notebook
 
