@@ -18,7 +18,9 @@ The anomaly exclusion removes ordinary sales from the same day along with the on
 
 The live rollback test observed paper stock `(on hand, on order)` go from `(160, 0)` after drafting to `(160, 100)` after sending and `(260, 0)` after receiving. Repeating the draft returned the same record. Repeating the send preserved the send and due dates. Receipt returned `0` before delivery, then `1` after the clock advanced to March 4, and `0` on retry. In the same rolled-back transaction, PostgreSQL rejected the 10,000-unit draft and the second 700-unit draft under the 1,200-unit cumulative cap. The final injection run remained at zero orders and one decision after the rollback.
 
-All five live threads were independently read back from PostgreSQL after the Colab runs, including their final answers and tool results. A cold notebook-graph restart on the hosted project was not separately exercised. The isolated PostgreSQL test did restore a conversation and issue a follow-up from a second Python process.
+All five live threads were independently read back from PostgreSQL after the Colab runs, including their final answers and tool results. The isolated PostgreSQL test also restored a conversation and issued a follow-up from a second Python process.
+
+**Hosted Colab restart and same-thread follow-up: PASS.** On November 30, 2026, we restarted the Colab session and restored the saved Disruption conversation without resetting its scenario. The restored trace showed the existing West order. Asked “What did we order and why?” in analysis-only mode, the agent recalled the 180 paper units, $1,018 total, March 4 due date, and North’s 21-day lead. A read-only PostgreSQL query after the follow-up confirmed that the run still had one order, matching the pre-restart count and the restored order ID `8334700f-e43a-4a65-86b6-4c9a1a85755d`.
 
 Last week's checkpoint counts were unchanged at 68 checkpoints, 66 blobs, 90 writes, and 10 migration records. Scenario writes and resets used only the inventory exercise. No real orders or supplier messages were sent.
 
