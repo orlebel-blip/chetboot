@@ -177,7 +177,19 @@ def _render_result(record):
             + f"<h4>Tools called ({len(record['tools'])})</h4>{traces}")
 
 
-def scenario_panel(connection, service, agent_graph, get_secret, download, archive):
+def download_scenario_report(archive, download, technical_html=''):
+    body = '<h1>Inventory agent evidence</h1><h2>Live scenarios</h2>' + _summary(archive)
+    body += ''.join(_render_result(record) for key in INSTRUCTOR_SCENARIOS for record in archive.get(key, []))
+    path = Path('inventory-scenario-results.html')
+    path.write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Inventory evidence</title>'
+                    '<style>body{font:16px system-ui;max-width:1060px;margin:2rem auto;padding:0 1rem}'
+                    'table{border-collapse:collapse}th,td{padding:.45rem;border:1px solid #aaa;text-align:left}'
+                    'summary{cursor:pointer}pre{background:#eee;color:#202020;padding:.6rem;white-space:pre-wrap}</style><body>'
+                    + body + technical_html + '</body></html>', encoding='utf-8')
+    download(str(path))
+
+
+def scenario_panel(connection, service, agent_graph, get_secret, download, archive, technical_report=lambda: ''):
     """Build notebook widgets. Only button callbacks run scenarios or reset data."""
     chooser = widgets.Dropdown(options=[(label, key) for key, (label, _) in INSTRUCTOR_SCENARIOS.items()],
                                description='Scenario', layout=widgets.Layout(width='340px'))
@@ -287,14 +299,7 @@ def scenario_panel(connection, service, agent_graph, get_secret, download, archi
         render()
 
     def export_report(_):
-        body = '<h1>Inventory agent scenario evidence</h1>' + _summary(archive)
-        body += ''.join(_render_result(record) for key in INSTRUCTOR_SCENARIOS for record in archive.get(key, []))
-        path = Path('inventory-scenario-results.html')
-        path.write_text('<!doctype html><html lang="en"><meta charset="utf-8"><title>Inventory scenario evidence</title>'
-                        '<style>body{font:16px system-ui;max-width:1060px;margin:2rem auto;padding:0 1rem}'
-                        'table{border-collapse:collapse}th,td{padding:.45rem;border:1px solid #aaa;text-align:left}'
-                        'summary{cursor:pointer}pre{background:#eee;color:#202020;padding:.6rem}</style><body>' + body + '</body></html>', encoding='utf-8')
-        download(str(path))
+        download_scenario_report(archive, download, technical_report())
 
     secrets = tuple(sorted({get_secret(name) for name in ('OPENAI_API_KEY', 'SUPABASE_KEY', 'SUPABASE_DB_URI')} - {''}, key=len, reverse=True))
     chooser.observe(lambda _: render(), names='value')

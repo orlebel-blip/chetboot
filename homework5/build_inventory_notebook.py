@@ -1,6 +1,9 @@
 """Generate the self-contained Colab artifact from the Python sources."""
 
 from pathlib import Path
+from base64 import b64encode
+import gzip
+import json
 
 import nbformat
 
@@ -93,7 +96,8 @@ from IPython.display import display
 scenario_archive = globals().get('scenario_archive', {})
 if 'scenario_controls' in globals():
     scenario_controls.close()
-scenario_controls = scenario_panel(db, inventory, graph, colab_secret, files.download, scenario_archive)
+scenario_controls = scenario_panel(db, inventory, graph, colab_secret, files.download, scenario_archive,
+    technical_report=lambda: technical_evidence_html(technical_archive) if 'technical_evidence_html' in globals() else '')
 display(scenario_controls)
 ''')
 
@@ -183,6 +187,51 @@ if CLOSE_SESSION and session_cleanup is not None:
         'language_info': {'name': 'python', 'version': '3.13'},
         'colab': {'provenance': []},
     })
+    base = nbformat.writes(notebook)
+    section = make.new_markdown_cell('''## Technical Tests
+
+Run all automatic checks or choose a single test. Expand its evidence row to inspect the actual result, including any error. Manual checks have their own instructions and accept an observed result only when you record evidence.
+
+Database tests start a fresh, loopback-only PostgreSQL instance and create an empty database per test. If local PostgreSQL binaries are missing, those checks show **NOT TESTED**. In a Linux Colab runtime, install PostgreSQL with the optional setup below, then rerun the tests. This setup requires internet access and changes only the Colab runtime.
+
+```bash
+!apt-get update -qq && apt-get install -y -qq postgresql
+```
+
+Download the full report before restarting or disconnecting. Live and technical results are held in this runtime. Save hosted-restart evidence after reconnecting.
+''', id='technical-heading')
+    ui = (ROOT / 'inventory_technical.py').read_text(encoding='utf-8') + '''
+
+import base64
+import gzip
+import nbformat
+
+_technical_assets = json.loads(gzip.decompress(base64.b64decode(TECHNICAL_BUNDLE)))
+_submission = nbformat.reads(_technical_assets.pop('notebook_base'), as_version=4)
+_submission.cells.append(nbformat.v4.new_code_cell('TECHNICAL_BUNDLE = ' + repr(TECHNICAL_BUNDLE),
+    id='technical-bundle', metadata={'cellView': 'form'}))
+_submission.cells.extend(nbformat.from_dict(cell) for cell in _technical_assets.pop('notebook_tail'))
+_technical_assets['inventory_agent_colab.ipynb'] = nbformat.writes(_submission)
+technical_archive = globals().get('technical_archive', {})
+if 'technical_controls' in globals():
+    technical_controls.close()
+technical_controls = technical_panel(_technical_assets, technical_archive,
+    [colab_secret(name) for name in ('OPENAI_API_KEY','SUPABASE_KEY','SUPABASE_DB_URI')],
+    lambda: download_scenario_report(scenario_archive, files.download, technical_evidence_html(technical_archive)))
+display(technical_controls)
+'''
+    compile(ui, 'technical-tests', 'exec')
+    panel = make.new_code_cell(ui, id='technical-tests')
+    assets = {'notebook_base': base, 'notebook_tail': [section, panel], 'tests/__init__.py': ''}
+    paths = [ROOT / name for name in ('inventory_service.py', 'inventory_agent.py', 'inventory_widgets.py',
+             'inventory_technical.py', 'verify_stage1.sql')]
+    paths += sorted((ROOT / 'migrations').glob('*.sql'))
+    paths += sorted((ROOT / 'tests').glob('test_*.py'))
+    for path in paths:
+        assets[path.relative_to(ROOT).as_posix()] = path.read_text(encoding='utf-8-sig')
+    bundle = b64encode(gzip.compress(json.dumps(assets, ensure_ascii=False).encode(), mtime=0)).decode()
+    notebook.cells.extend([make.new_code_cell('TECHNICAL_BUNDLE = ' + repr(bundle), id='technical-bundle',
+                           metadata={'cellView': 'form'}), section, panel])
     nbformat.validate(notebook)
     return notebook
 
