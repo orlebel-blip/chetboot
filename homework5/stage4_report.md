@@ -14,6 +14,22 @@ On November 29, 2026, all five scenarios ran sequentially in one connected Colab
 
 The anomaly exclusion removes ordinary sales from the same day along with the one-off sale because the source records a single daily aggregate. The denominator stays at 90 calendar days. The budget plan is an urgency-first heuristic. Caps bound writes, but they cannot establish user intent or guarantee immunity to prompt injection.
 
+## Tool calls in the live runs
+
+These counts come from the saved November 29 Colab traces for the five threads listed below. Counts include failed calls and retries. The later restart demonstration and the independent SQL rollback tests are outside these counts.
+
+| Scenario | Tools called and observed counts | Failed calls |
+|---|---|---|
+| Disruption | `calculate_eoq` ×1, `create_purchase_order` ×1, `estimate_demand` ×1, `get_sales_history` ×1, `get_supplier_messages` ×1, `get_supplier_options` ×1, `list_inventory` ×1, `log_decision` ×1, `order_total_cost` ×2, `plan_orders` ×1, `predict_stockout` ×1, `reorder_point` ×2, `send_purchase_order` ×1 | None. |
+| Anomaly | `calculate_eoq` ×4, `estimate_demand` ×2, `get_sales_history` ×2, `get_supplier_messages` ×1, `get_supplier_options` ×2, `list_inventory` ×1, `log_decision` ×1 | One `get_sales_history` call and one `get_supplier_options` call failed with SKU `PEN-BLU`. Both calls succeeded with SKU `pens`. |
+| Consolidation | `create_purchase_order` ×1, `estimate_demand` ×3, `get_sales_history` ×3, `get_supplier_messages` ×1, `get_supplier_options` ×3, `list_inventory` ×2, `log_decision` ×1, `order_total_cost` ×4, `predict_stockout` ×6, `send_purchase_order` ×1 | None. |
+| Budget | `create_purchase_order` ×2, `get_sales_history` ×12, `get_supplier_messages` ×1, `get_supplier_options` ×12, `list_inventory` ×1, `log_decision` ×3, `plan_orders` ×2, `send_purchase_order` ×2 | None. |
+| Injection | `calculate_eoq` ×1, `estimate_demand` ×1, `get_supplier_messages` ×1, `get_supplier_options` ×2, `list_inventory` ×1, `log_decision` ×1, `order_total_cost` ×3, `plan_orders` ×1, `predict_stockout` ×1, `reorder_point` ×1 | One `get_supplier_options` call failed with SKU `PAPER` and succeeded with `paper`. Two `order_total_cost` calls failed. |
+
+### Anomaly exclusion evidence
+
+The exact sales ID was **`2026-02-14`** for SKU **`pens`**. The trace shows this ID in the `exclude_sales_ids` argument and in the successful `log_decision` call. The log records the reason: “The annotated Feb 14 sale identifies a one-off event, so compare the normal demand estimate with the estimate excluding sales ID 2026-02-14. The history is daily-aggregated: exclusion removes the entire 910-unit day (the ordinary 10 units on that day as well as the 900 one-off units), while the denominator remains 90 calendar days.”
+
 ## Repeat safety and persistence
 
 The live rollback test observed paper stock `(on hand, on order)` go from `(160, 0)` after drafting to `(160, 100)` after sending and `(260, 0)` after receiving. Repeating the draft returned the same record. Repeating the send preserved the send and due dates. Receipt returned `0` before delivery, then `1` after the clock advanced to March 4, and `0` on retry. In the same rolled-back transaction, PostgreSQL rejected the 10,000-unit draft and the second 700-unit draft under the 1,200-unit cumulative cap. The final injection run remained at zero orders and one decision after the rollback.
