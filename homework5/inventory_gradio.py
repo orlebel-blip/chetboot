@@ -379,11 +379,11 @@ def build_manager_ui(manager):
     return app.queue()
 
 
-def launch_manager(manager, *, port=7860):
+def launch_manager(manager, *, port=7860, root_path=None):
     """Bind privately. Colab embeds this port through its authenticated kernel proxy."""
     app = build_manager_ui(manager)
     os.environ['GRADIO_RUN_HISTORY'] = 'False'
-    app.launch(server_name='127.0.0.1', server_port=port, share=False, inline=False,
+    app.launch(server_name='127.0.0.1', server_port=port, root_path=root_path, share=False, inline=False,
                prevent_thread_lock=True, show_error=False, quiet=True, css=CSS,
                theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate'),
                ssr_mode=False, mcp_server=False, enable_monitoring=False, footer_links=[])
