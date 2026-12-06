@@ -1,5 +1,27 @@
 # Inventory Agent Stage 2
 
+## Exercise 2 Task 3 setup
+
+After Task 2, apply [the supplier-message migration](migrations/20261207090000_inventory_supplier_messages.sql)
+to the same Supabase project. Then run the extended notebook as usual.
+
+The seed is `inventory.demo_state.supplier_message_seed` and defaults to `42`. To choose
+another seed, an administrator can run the following once before generating any messages for
+the current run. Reset carries the configured seed into the next run.
+
+```sql
+update inventory.demo_state d set supplier_message_seed = 123
+where d.singleton and not exists (
+  select 1 from inventory.generated_supplier_messages m where m.run_id = d.run_id
+);
+```
+
+Each newly reached date can produce one message. Keeping the seed and supplier fixtures
+the same produces the same messages whether advancing one day at a time or in a batch.
+The dashboard shows only the current run's generated messages. The seeded scenario message
+remains available through the agent. Simulated delay notices affect supplier comparisons and
+new drafts. Existing orders, master lead times, and prices keep their original values.
+
 ## Exercise 2 Task 2 setup
 
 Apply [the sales migration](migrations/20261206190000_inventory_sales_over_time.sql) once to

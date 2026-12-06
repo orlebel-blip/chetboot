@@ -6,6 +6,7 @@ from decimal import Decimal
 from os import getenv
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from unittest import TestCase, skipUnless
 
 import psycopg
@@ -149,6 +150,53 @@ class PostgresTests(TestCase):
             self.assertEqual(db.execute("select on_hand from inventory.stock where sku='paper'").fetchone()[0], 80)
             self.assertEqual(db.execute('select received_on from inventory.purchase_orders where id=%s',
                                         (order['id'],)).fetchone()[0], date(2026, 3, 4))
+
+    def test_supplier_message_seed_dates_and_split_advances(self):
+        with psycopg.connect(TEST_DATABASE_URL) as db, db.transaction(force_rollback=True):
+            db.execute('update inventory.demo_state set supplier_message_seed=42 where singleton')
+            query = '''select message_date, supplier, category, message, reported_lead_days
+                       from inventory.generated_supplier_messages where run_id=%s order by message_date'''
+            histories = []
+            for steps in ([60], [1, 7, 52]):
+                run = db.execute("select inventory.reset_demo('disruption')").fetchone()[0]
+                for days in steps:
+                    db.execute('select inventory.advance_clock(%s,%s)', (run, days))
+                histories.append(db.execute(query, (run,)).fetchall())
+            self.assertEqual(histories[0], histories[1])
+            self.assertEqual({row[2] for row in histories[0]}, {'delay', 'price_notice', 'confirmation', 'malicious'})
+            self.assertEqual(len({row[0] for row in histories[0]}), len(histories[0]))
+            suppliers = {row[0] for row in db.execute('select code from inventory.suppliers')}
+            self.assertTrue(all(date(2026, 3, 1) < row[0] <= date(2026, 4, 30)
+                                and row[1] in suppliers for row in histories[0]))
+            self.assertEqual(db.execute('select count(*) from inventory.supplier_messages').fetchone()[0], 5)
+
+    def test_supplier_delay_changes_planning_and_new_drafts_only(self):
+        from inventory_service import InventoryInputError, InventoryService
+
+        with psycopg.connect(TEST_DATABASE_URL) as db, db.transaction(force_rollback=True):
+            db.execute('update inventory.demo_state set supplier_message_seed=2 where singleton')
+            run = db.execute("select inventory.reset_demo('injection')").fetchone()[0]
+            db.execute('select inventory.advance_clock(%s,3)', (run,))
+            db.execute('set local role service_role')
+            snapshot = db.execute('select public.inventory_planning_snapshot(%s)', (run,)).fetchone()[0]
+            service = InventoryService(SimpleNamespace(rpc=lambda *_: SimpleNamespace(
+                execute=lambda: SimpleNamespace(data=snapshot))))
+            messages = service.get_supplier_messages()
+            self.assertEqual(messages[0]['scenario'], 'injection')
+            delay = next(message for message in messages if message.get('category') == 'delay' and message['supplier'] == 'north')
+            self.assertEqual(delay['message_date'], '2026-03-04')
+            options = service.get_supplier_options('paper', {'north': delay['reported_lead_days']})
+            north = next(option for option in options if option['supplier'] == 'north')
+            self.assertEqual((north['lead_days'], north['effective_lead_days']), (2, 10))
+            with self.assertRaises(InventoryInputError):
+                service.get_supplier_options('paper', {'north': 99})
+            self.assertEqual(service.plan_orders()['orders'][0]['supplier'], 'west')
+            order = draft(db, run, 'north', 'delay', 'paper', 100)
+            self.assertEqual(order['lead_days'], 10)
+            self.assertEqual(order['total'], 530)
+            sent = db.execute('select public.inventory_send_order(%s,%s)', (run, order['id'])).fetchone()[0]
+            self.assertEqual(sent['due_on'], '2026-03-14')
+            self.assertEqual(db.execute("select lead_days from inventory.suppliers where code='north'").fetchone()[0], 2)
 
     def test_permission_denial_and_cumulative_cap(self):
         with psycopg.connect(TEST_DATABASE_URL) as connection:

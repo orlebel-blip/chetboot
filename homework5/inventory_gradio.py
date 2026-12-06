@@ -224,13 +224,21 @@ def overview(snapshot, inventory, orders, findings, redact):
     ):
         entries = ''.join(f'<li>{escape(redact(item))}</li>' for item in (items or [empty]))
         sections.append(f'<h3>{heading}</h3><ul>{entries}</ul>')
+    suppliers = {supplier['code']: supplier['name'] for supplier in snapshot['suppliers']}
+    messages = ''.join(
+        f'<article class="record"><strong>{escape(suppliers.get(row["supplier"], row["supplier"]))} · '
+        f'{escape(row["message_date"])}</strong><p class="evidence-text">{escape(redact(row["message"]))}</p></article>'
+        for row in reversed(snapshot.get('generated_supplier_messages', []))
+    )
     return (f'<div class="kpis">{cards}</div>'
             f'<progress class="budget-progress" aria-label="Budget used" value="{percent:.2f}" max="100"></progress>'
             f'<p>{percent:.1f}% of budget used</p><h2>Alerts</h2>{"".join(sections)}'
             '<h3>Recorded agent findings</h3>'
             + (''.join(f'<article class="record">{evidence_html(finding, redact)}</article>' for finding in findings)
                or '<p>No findings have been recorded for this run.</p>')
-            + '<p>See Activity Log for the complete decision records and tool results.</p>')
+            + '<p>See Activity Log for the complete decision records and tool results.</p>'
+            + '<h3>New supplier messages</h3><p>Unverified supplier information.</p>'
+            + (messages or '<p>No generated supplier messages for this run.</p>'))
 
 
 def message_text(content):

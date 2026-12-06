@@ -23,7 +23,7 @@ TECHNICAL_TESTS = {
                    'The Stage 1 assertions pass and every test write rolls back.', 'sql'),
     'stage1_catalog': ('Database', 'Schemas, indexes, RLS and privileges',
                        'Inspect the migrated schemas and inventory RPC grants on the disposable instance.',
-                       '11 inventory tables and 4 checkpoint tables have RLS, expected indexes and access limited to the intended roles.', 'catalog'),
+                       '12 inventory tables and 4 checkpoint tables have RLS, expected indexes and access limited to the intended roles.', 'catalog'),
     'test_textbook_eoq': ('Python', 'Textbook EOQ', 'Evaluate D=1000, S=10 and H=2.', 'EOQ is 100.', 'unit'),
     'test_eoq_rounding_and_discount_candidates': ('Python', 'EOQ rounding and all-unit discounts', 'Compare pack-rounded candidates at price and shipping thresholds.', 'Only pack/MOQ-valid quantities are evaluated and the tiered price is applied.', 'unit'),
     'test_eoq_supplier_minimum_and_pack_threshold': ('Python', 'Supplier minimum and pack size', 'Round the minimum feasible basket into a whole pack.', 'The first feasible quantity is 160 units.', 'unit'),
@@ -180,7 +180,7 @@ def run_stage1_probe(kind):
               where c.relkind='r' and n.nspname in ('inventory','inventory_checkpoints')
               group by n.nspname order by n.nspname''').fetchall()
             print('Schema, table count, RLS count, client privilege count, index count:', actual)
-            assert actual == [('inventory', 11, 11, 0, 20), ('inventory_checkpoints', 4, 4, 0, 7)]
+            assert actual == [('inventory', 12, 12, 0, 22), ('inventory_checkpoints', 4, 4, 0, 7)]
             functions = conn.execute('''select n.nspname,p.proname, not p.prosecdef,
               has_function_privilege('anon',p.oid,'execute'), has_function_privilege('authenticated',p.oid,'execute'),
               has_function_privilege('service_role',p.oid,'execute')
@@ -190,8 +190,10 @@ def run_stage1_probe(kind):
             print('Schema, function, invoker, anon execute, authenticated execute, service execute:', functions)
             assert sum(row[0] == 'public' for row in functions) == 6
             assert {row[1] for row in functions if row[0] == 'inventory'} == {
-                'advance_clock', 'advance_clock_with_sales', 'reset_demo'}
-            assert all(row[2:] == (True, False, False, row[0] == 'public') for row in functions)
+                'advance_clock', 'advance_clock_with_sales', 'reset_demo', 'generate_supplier_message',
+                'latest_supplier_delay', 'apply_reported_order_delay'}
+            assert all(row[2:] == (True, False, False, row[0] == 'public' or row[1] == 'latest_supplier_delay')
+                       for row in functions)
         else:
             raise ValueError('Unknown Stage 1 probe')
 
