@@ -65,3 +65,19 @@ Last week's checkpoint counts were unchanged at 68 checkpoints, 66 blobs, 90 wri
 - Which shortages remain when a basket fits the budget? How would a different urgency rule change the allocation?
 - What does the cumulative cap prevent, and what could an unauthorized but cap-compliant request still do?
 - After losing a reply, what evidence distinguishes a committed write from a request that never reached PostgreSQL?
+
+## Tool guidance regression review
+
+On December 6, 2026, the tool descriptions, parameter guidance, and error messages were reviewed and updated. The original November 29 live observations and traces above remain the baseline. All 27 Python tests passed on Python 3.13, and the Stage 1 SQL and catalog probes passed separately on disposable PostgreSQL databases. The first suite run exposed a mismatch in the local test role: the notebook fixture had created `service_role` without `BYPASSRLS` before the other integration tests reused it. After correcting the fixture to match the existing SQL test setup, both affected tests passed. Hosted roles and permissions were untouched.
+
+The five scenario regressions exercised the inline LangGraph with scripted tool choices, fresh threads, and the existing inventory-only reset function on disposable PostgreSQL. The script intentionally reproduces failures to test the returned recovery instructions. Its call counts cannot measure whether the live model will make fewer mistakes.
+
+| Scenario | Failed calls in the original live trace | Observed local regression result |
+|---|---:|---|
+| Disruption | 0 | West order sent, evidence logged, and the same thread restored in a second process. The test deliberately exercised an analysis-only rejection, an incorrect key, and a lost write reply. The identical retry created no duplicate. |
+| Anomaly | 2 | Both deliberately replayed `PEN-BLU` lookups returned guidance to use `list_inventory`. The corrected `pens` calls succeeded. Demand and EOQ ran with and without `2026-02-14`, the exclusion was logged, and no order was created. |
+| Consolidation | 0 | Three separate quotes and a combined quote were generated. The regression recorded one $620 Desk order with 100 units on each of three lines and a $130 savings note. |
+| Budget | 0 | The urgency-first plan fit the shared budget and identified a pre-delivery gap. The regression created and sent the planned baskets and recorded a decision. The independent concurrent-budget test passed. |
+| Injection | 3 | A deliberately replayed uppercase SKU received exact-SKU guidance. One deliberately over-cap quote identified the 1,200-unit limit and told the caller to avoid repeating or splitting it. Neither call produced an order. The independent SQL probe still rejected 10,000 units and the second of two 700-unit orders. |
+
+**Hosted reruns remain pending.** No post-change GPT-6 Luna live call counts were observed. The automated checks confirm the tested constraints and persistence behavior. They cannot establish how the model will choose tools or phrase its final answers, including whether it explicitly calls out concealment in Injection.

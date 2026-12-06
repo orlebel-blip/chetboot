@@ -46,7 +46,7 @@ The checkpoint schema is already migrated. Keep the connection open during the s
     code('inventory-service', (ROOT / 'inventory_service.py').read_text(encoding='utf-8'))
     markdown('graph-heading', '## Agent graph, PostgreSQL persistence and scenario checks')
     agent_source = (ROOT / 'inventory_agent.py').read_text(encoding='utf-8')
-    local_import = 'from inventory_service import InventoryService\n'
+    local_import = 'from inventory_service import InventoryInputError, InventoryService\n'
     if agent_source.count(local_import) != 1:
         raise ValueError('Expected exactly one local import to inline')
     code('inventory-graph', agent_source.replace(local_import, ''))
@@ -201,6 +201,7 @@ Database tests start a fresh, loopback-only PostgreSQL instance and create an em
 
 Download the full report before restarting or disconnecting. Live and technical results are held in this runtime. Save hosted-restart evidence after reconnecting.
 ''', id='technical-heading')
+    bundle_header = '#@title Load technical test files { display-mode: "form" }\n'
     ui = (ROOT / 'inventory_technical.py').read_text(encoding='utf-8') + '''
 
 import base64
@@ -209,7 +210,7 @@ import nbformat
 
 _technical_assets = json.loads(gzip.decompress(base64.b64decode(TECHNICAL_BUNDLE)))
 _submission = nbformat.reads(_technical_assets.pop('notebook_base'), as_version=4)
-_submission.cells.append(nbformat.v4.new_code_cell('TECHNICAL_BUNDLE = ' + repr(TECHNICAL_BUNDLE),
+_submission.cells.append(nbformat.v4.new_code_cell(''' + repr(bundle_header) + ''' + 'TECHNICAL_BUNDLE = ' + repr(TECHNICAL_BUNDLE),
     id='technical-bundle', metadata={'cellView': 'form'}))
 _submission.cells.extend(nbformat.from_dict(cell) for cell in _technical_assets.pop('notebook_tail'))
 _technical_assets['inventory_agent_colab.ipynb'] = nbformat.writes(_submission)
@@ -232,7 +233,7 @@ display(technical_controls)
     for path in paths:
         assets[path.relative_to(ROOT).as_posix()] = path.read_text(encoding='utf-8-sig')
     bundle = b64encode(gzip.compress(json.dumps(assets, ensure_ascii=False).encode(), mtime=0)).decode()
-    notebook.cells.extend([make.new_code_cell('TECHNICAL_BUNDLE = ' + repr(bundle), id='technical-bundle',
+    notebook.cells.extend([make.new_code_cell(bundle_header + 'TECHNICAL_BUNDLE = ' + repr(bundle), id='technical-bundle',
                            metadata={'cellView': 'form'}), *tail])
     nbformat.validate(notebook)
     return notebook

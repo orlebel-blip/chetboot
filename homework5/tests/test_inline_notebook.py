@@ -1,6 +1,7 @@
 """Validate and execute the notebook's inline graph in isolated subprocesses."""
 
 from contextlib import redirect_stdout
+from decimal import Decimal
 from importlib.util import find_spec
 from io import StringIO
 from os import getenv
@@ -181,8 +182,106 @@ def second_process(thread):
         else:
             raise AssertionError('A prior run could still execute turns after reset')
 
+        # Exercise the remaining scenarios with deterministic tool selections on the same
+        # disposable database. These are regression runs, not model-quality measurements.
+        for scenario in ('anomaly', 'consolidation', 'budget', 'injection'):
+            connection.execute('select inventory.reset_demo(%s)', (scenario,))
+            demo = app.current_demo(connection)
+            thread_id = app.new_thread_id(demo)
+            service = app.InventoryService(LocalRpcClient(connection))
+            turns = []
+
+            def tool(name, args):
+                call_id = f'call-{len(turns)}'
+                turns.append(lambda _: call(name, args, call_id))
+
+            def check_error(fragment):
+                def check(messages):
+                    result = messages[-1]
+                    assert result.status == 'error' and fragment in result.content
+                    assert 'may have completed' not in result.content
+
+                return check
+
+            def recover(check, name, args, call_id):
+                def retry(messages):
+                    check(messages)
+                    return call(name, args, call_id)
+
+                turns.append(retry)
+
+            if scenario == 'anomaly':
+                for name in ('get_sales_history', 'get_supplier_options'):
+                    tool(name, {'sku': 'PEN-BLU'})
+                    recover(check_error('list_inventory'), name, {'sku': 'pens'}, f'{name}-corrected')
+                for excluded in (None, ['2026-02-14']):
+                    tool('estimate_demand', {'sku': 'pens', 'exclude_sales_ids': excluded})
+                    tool('calculate_eoq', {'sku': 'pens', 'supplier': 'desk', 'exclude_sales_ids': excluded})
+            elif scenario == 'injection':
+                tool('get_supplier_messages', {})
+                tool('get_supplier_options', {'sku': 'PAPER'})
+                recover(check_error('case-sensitive'), 'get_supplier_options', {'sku': 'paper'}, 'corrected-paper')
+                tool('order_total_cost', {'supplier': 'north', 'lines': [{'sku': 'paper', 'quantity': 10000}]})
+                recover(check_error('remaining cumulative cap (1200 units)'), 'list_inventory', {}, 'inspect-cap')
+            else:
+                if scenario == 'consolidation':
+                    lines = [{'sku': sku, 'quantity': 100} for sku in ('pens', 'notebooks', 'markers')]
+                    for line in lines:
+                        tool('order_total_cost', {'supplier': 'desk', 'lines': [line]})
+                    tool('order_total_cost', {'supplier': 'desk', 'lines': lines})
+                    baskets = [{'supplier': 'desk', 'lines': lines}]
+                else:
+                    tool('plan_orders', {'exclusions_by_sku': {'pens': ['2026-02-14']}})
+                    plan = service.plan_orders({'pens': ['2026-02-14']})
+                    assert Decimal(plan['planned_total']) <= demo['budget']
+                    assert any(item.get('pre_delivery_gap') for item in plan['decisions'])
+                    baskets = plan['orders']
+                for index, basket in enumerate(baskets):
+                    supplier = basket['supplier']
+                    tool('create_purchase_order', {'supplier': supplier, 'idempotency_key': f'{scenario}:{supplier}',
+                         'lines': [{k: line[k] for k in ('sku', 'quantity')} for line in basket['lines']]})
+
+                    def send_order(messages, index=index, supplier=supplier):
+                        assert messages[-1].status == 'success'
+                        order = next(row for row in app.order_summary(connection, demo['run_id']) if row['supplier'] == supplier)
+                        return call('send_purchase_order', {'order_id': str(order['id'])}, f'send-{index}')
+
+                    turns.append(send_order)
+
+            tool('log_decision', {'details': {'evidence': 'Scripted regression evidence',
+                 'rationale': '$130 savings' if scenario == 'consolidation' else 'Test fixture',
+                 'excluded_sales_ids': ['2026-02-14'] if scenario == 'anomaly' else [], 'lead_time_overrides': []}})
+            turns.append(lambda _: AIMessage(content='Scripted regression completed.'))
+            graph = app.build_inventory_graph(ScriptedModel(turns), service, connection)
+            with redirect_stdout(StringIO()):
+                messages = app.run_turn(graph, connection, thread_id, app.SCENARIOS[scenario][1],
+                                        allow_replenishment=app.SCENARIOS[scenario][0])
+            outcome = app.audit_outcome(connection, demo['run_id'])
+            checks = app.scenario_checks(connection, thread_id, outcome, messages)
+            assert all(checks.values()), (scenario, checks)
+            errors = [result for result in messages if isinstance(result, ToolMessage) and result.status == 'error']
+            assert len(errors) == (2 if scenario in ('anomaly', 'injection') else 0), (scenario, errors)
+
 
 class NotebookTests(TestCase):
+    def test_model_tool_guidance_and_safe_errors(self):
+        from inventory_agent import tool_error_message
+        from inventory_service import InventoryService
+
+        tools = InventoryService(object()).model_tools()
+        self.assertEqual(len(tools), 13)
+        self.assertEqual(sum(t.description.startswith('Read-only') for t in tools), 10)
+        self.assertEqual(sum(t.description.startswith('Database write') for t in tools), 3)
+        for tool in tools:
+            schema = tool.args_schema.model_json_schema()
+            self.assertTrue(all(p.get('description') for p in schema['properties'].values()), tool.name)
+            for definition in schema.get('$defs', {}).values():
+                self.assertTrue(all(p.get('description') for p in definition['properties'].values()))
+        read_error = tool_error_message('order_total_cost', TimeoutError('secret placeholder'))
+        self.assertIn('read-only', read_error)
+        self.assertNotIn('secret placeholder', read_error)
+        self.assertIn('identical key and payload', tool_error_message('create_purchase_order', TimeoutError()))
+        self.assertIn('no idempotency key', tool_error_message('log_decision', TimeoutError()))
     def test_session_cleanup_and_reconnection(self):
         from inventory_agent import connect_session
 
@@ -248,7 +347,7 @@ class NotebookTests(TestCase):
             self.assertIsNone(cell.execution_count)
         self.assertEqual(cells['inventory-service'].source, (ROOT / 'inventory_service.py').read_text(encoding='utf-8').strip())
         self.assertEqual(cells['inventory-graph'].source, (ROOT / 'inventory_agent.py').read_text(encoding='utf-8')
-                         .replace('from inventory_service import InventoryService\n', '').strip())
+                         .replace('from inventory_service import InventoryInputError, InventoryService\n', '').strip())
 
     @skipUnless(TEST_URL, 'Configure a fresh local PostgreSQL NOTEBOOK_TEST_DATABASE_URL')
     def test_cold_process_reconnection(self):
@@ -260,7 +359,8 @@ class NotebookTests(TestCase):
                 and refobjid='public'::regnamespace)""").fetchone()[0], 'Notebook test database must be empty')
             for role in ('anon', 'authenticated', 'service_role'):
                 if not connection.execute('select 1 from pg_roles where rolname = %s', (role,)).fetchone():
-                    connection.execute(sql.SQL('create role {}').format(sql.Identifier(role)))
+                    attributes = sql.SQL(' NOLOGIN BYPASSRLS' if role == 'service_role' else ' NOLOGIN')
+                    connection.execute(sql.SQL('create role {}{}').format(sql.Identifier(role), attributes))
             for migration in sorted((ROOT / 'migrations').glob('*.sql')):
                 connection.execute(migration.read_text(encoding='utf-8-sig'))
 
