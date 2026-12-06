@@ -5,6 +5,7 @@ from decimal import Decimal
 from html import escape
 import hmac
 import json
+import os
 from secrets import token_bytes
 from threading import Lock
 from urllib.parse import quote, unquote, urlsplit
@@ -381,8 +382,9 @@ def build_manager_ui(manager):
 def launch_manager(manager, *, port=7860):
     """Bind privately. Colab embeds this port through its authenticated kernel proxy."""
     app = build_manager_ui(manager)
+    os.environ['GRADIO_RUN_HISTORY'] = 'False'
     app.launch(server_name='127.0.0.1', server_port=port, share=False, inline=False,
                prevent_thread_lock=True, show_error=False, quiet=True, css=CSS,
                theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate'),
-               ssr_mode=False, mcp_server=False, enable_monitoring=False, run_history=False, footer_links=[])
+               ssr_mode=False, mcp_server=False, enable_monitoring=False, footer_links=[])
     return app

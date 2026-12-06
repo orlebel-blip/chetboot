@@ -27,7 +27,9 @@ def generate(*, exercise2=False):
 
     pins = (ROOT / 'requirements.lock').read_text(encoding='utf-8').splitlines()
     if exercise2:
-        pins.extend((ROOT / 'requirements-gradio.txt').read_text(encoding='utf-8').splitlines())
+        gradio_pins = (ROOT / 'requirements-gradio.txt').read_text(encoding='utf-8').splitlines()
+        pins.extend(gradio_pins)
+        gradio_version = next(pin.split('==', 1)[1] for pin in gradio_pins if pin.startswith('gradio=='))
     markdown('intro', '''
 # Inventory agent
 
@@ -109,7 +111,13 @@ available below for reference and testing.
         code('gradio-manager', source + '''
 
 from google.colab import output
+from inspect import signature
 
+if gr.__version__ != '__GRADIO_VERSION__' or 'run_history' not in signature(gr.Blocks.launch).parameters:
+    raise RuntimeError(
+        f'This runtime loaded Gradio {gr.__version__}. Exercise 2 requires Gradio __GRADIO_VERSION__. '
+        'In Colab, restart the session and run all cells from the top, including the package setup cell.'
+    )
 if 'manager_app' in globals():
     manager_app.close()
 manager_app = launch_manager(ManagerSession(
@@ -117,7 +125,7 @@ manager_app = launch_manager(ManagerSession(
     secret_values=[colab_secret(name) for name in ('SUPABASE_URL', 'SUPABASE_KEY', 'OPENAI_API_KEY')],
 ))
 output.serve_kernel_port_as_iframe(7860, height=950)
-''')
+'''.replace('__GRADIO_VERSION__', gradio_version))
 
     markdown('scenario-panel-heading', '''
 ## Run and review scenarios
