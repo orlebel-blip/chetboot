@@ -35,6 +35,29 @@ CSS = """
 #simulation-status strong { margin-inline-start: 6px; }
 #simulation-feedback .action-status:empty { display: none; }
 #simulation-feedback .action-status { border-inline-start: 3px solid var(--color-accent); padding: 6px 12px; }
+#reset-simulation, #reset-simulation button {
+    background: #b91c1c;
+    border-color: #b91c1c;
+    color: #fff;
+}
+#reset-simulation:is(button):hover:not(:disabled), #reset-simulation button:hover:not(:disabled) {
+    background: #991b1b;
+    border-color: #991b1b;
+    color: #fff;
+}
+#reset-simulation:is(button):disabled, #reset-simulation button:disabled {
+    opacity: 0.55;
+}
+#advance-simulation, #advance-simulation button {
+    background: #0f766e;
+    border-color: #0f766e;
+    color: #fff;
+}
+#advance-simulation:is(button):hover:not(:disabled), #advance-simulation button:hover:not(:disabled) {
+    background: #115e59;
+    border-color: #115e59;
+    color: #fff;
+}
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; }
 .kpi { border: 1px solid var(--border-color-primary); border-radius: 10px; padding: 14px; }
 .kpi strong { display: block; margin-top: 5px; font-size: 1.25rem; }
@@ -290,11 +313,12 @@ def build_manager_ui(manager):
                         gr.Markdown('### Reset scenario\nStart a new run and clear the current demo state.')
                         scenario = gr.Dropdown(list(SCENARIOS), label='Scenario to load', value=None)
                         confirm = gr.Checkbox(label='Confirm reset of the inventory demo', value=False)
-                        reset = gr.Button('Reset scenario', variant='stop', interactive=False)
+                        reset = gr.Button('Reset scenario', variant='stop', interactive=False, elem_id='reset-simulation')
                     with gr.Column(min_width=260):
                         gr.Markdown('### Advance clock\nMove the simulated date forward and receive due orders.')
                         days = gr.Number(value=1, label='Days to advance', minimum=1)
-                        advance = gr.Button('Advance clock', variant='primary', interactive=False)
+                        advance = gr.Button('Advance clock', variant='primary', interactive=False,
+                                            elem_id='advance-simulation')
                 loading = gr.HTML(action_status(''), elem_id='simulation-feedback')
             with gr.Row():
                 with gr.Column(scale=3, min_width=310):
