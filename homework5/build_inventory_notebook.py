@@ -93,6 +93,9 @@ print('OpenAI tool calling and the deployed inventory checkpoint schema are read
         markdown('gradio-heading', '''
 ## Exercise 2 · Inventory Manager
 
+After updating this notebook, restart the Colab runtime before choosing **Runtime → Run all**
+so the setup cell installs and loads the pinned Gradio release.
+
 Use the private Gradio panel below. Reload the panel in the same browser profile and
 running Colab session to restore its conversation. A new Gradio server starts a new
 browser session. All orders and receipts are simulated.

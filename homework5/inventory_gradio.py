@@ -384,5 +384,5 @@ def launch_manager(manager, *, port=7860):
     app.launch(server_name='127.0.0.1', server_port=port, share=False, inline=False,
                prevent_thread_lock=True, show_error=False, quiet=True, css=CSS,
                theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate'),
-               ssr_mode=False, mcp_server=False, enable_monitoring=False, footer_links=[])
+               ssr_mode=False, mcp_server=False, enable_monitoring=False, run_history=False, footer_links=[])
     return app
