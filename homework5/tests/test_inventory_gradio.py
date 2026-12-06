@@ -66,9 +66,10 @@ def manager_fixture():
 def test_ui_refresh_reads_existing_calculations_and_recorded_data():
     manager, snapshot, orders, decisions = manager_fixture()
     with patch('inventory_gradio.read_dashboard', return_value=(snapshot, orders, decisions)):
-        token, chat, overview, inventory, order_table, activity, log = manager.snapshot(None)
+        token, chat, overview, inventory, order_table, activity, log, state = manager.snapshot(None)
         assert not chat and not activity
-        assert '$19,380.00' in overview and '2026-03-01' in overview
+        assert '$19,380.00' in overview
+        assert (state['scenario'], state['simulated_date']) == ('budget', '2026-03-01')
         assert 'Recorded agent findings' in overview and 'sensitive-sentinel' not in overview
         assert '2026-02-14' in log[0][1] and 'lead_time_overrides' in log[0][1]
         assert len(order_table) == 1 and 'pens × 100, markers × 100' in order_table[0][2]
@@ -76,7 +77,7 @@ def test_ui_refresh_reads_existing_calculations_and_recorded_data():
         pens = filter_inventory(inventory, 'pen', 'Out of stock')[0]
         assert pens[5] == 22 and pens[-1] == STATUS['Out of stock']
         snapshot['state']['simulated_date'] = '2026-03-02'
-        assert '2026-03-02' in manager.snapshot(token)[2]
+        assert manager.snapshot(token)[-1]['simulated_date'] == '2026-03-02'
 
 
 def test_chat_runs_existing_graph_and_restores_only_signed_current_thread(capfd):
@@ -128,6 +129,13 @@ def test_gradio_components_bind_private_events_and_use_browser_storage():
     components = config['components']
     tabs = {item['props'].get('label') for item in components if item['type'] == 'tabitem'}
     assert tabs == {'Overview', 'Inventory', 'Purchase Orders', 'Activity Log'}
+    first_tab = next(item['id'] for item in components if item['type'] == 'tabs')
+    for label, variant in (('Reset scenario', 'stop'), ('Advance clock', 'primary')):
+        button, = [item for item in components if item['type'] == 'button' and item['props']['value'] == label]
+        assert button['id'] < first_tab and button['props']['variant'] == variant
+    for elem_id in ('simulation-status', 'simulation-feedback'):
+        component, = [item for item in components if item['props'].get('elem_id') == elem_id]
+        assert component['id'] < first_tab
     assert sum(item['type'] == 'browserstate' for item in components) == 1
     assert all(dep['api_visibility'] == 'private' for dep in config['dependencies'])
 

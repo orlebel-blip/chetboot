@@ -31,6 +31,10 @@ ACTIVITY_COLUMNS = ['Tool', 'Action', 'Outcome', 'Result']
 CSS = """
 #inventory-workspace { max-width: 1540px; margin: auto; }
 #inventory-chat { min-width: min(100%, 330px); }
+#simulation-status .run-status { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; }
+#simulation-status strong { margin-inline-start: 6px; }
+#simulation-feedback .action-status:empty { display: none; }
+#simulation-feedback .action-status { border-inline-start: 3px solid var(--color-accent); padding: 6px 12px; }
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; }
 .kpi { border: 1px solid var(--border-color-primary); border-radius: 10px; padding: 14px; }
 .kpi strong { display: block; margin-top: 5px; font-size: 1.25rem; }
@@ -99,8 +103,6 @@ def overview(snapshot, inventory, orders, findings, redact):
     used = Decimal(str(snapshot['budget_reserved']))
     percent = float(used / budget * 100) if budget else 0
     kpis = [
-        ('Simulated date', state['simulated_date']),
-        ('Scenario', state['scenario'].title()),
         ('Remaining budget', f"${budget - used:,.2f}"),
         ('Total budget', f"${budget:,.2f}"),
         ('Budget used', f"${used:,.2f}"),
@@ -224,7 +226,8 @@ class ManagerSession:
         decisions = [[str(row['decided_on']), self.redact(json.dumps(row['details'], indent=2, default=str))]
                      for row in decisions]
         return (self.sign(thread), chat, overview(snapshot, inventory, orders, findings[-4:], self.redact),
-                inventory, orders, activity_rows(messages, self.descriptions, self.redact), decisions)
+                inventory, orders, activity_rows(messages, self.descriptions, self.redact), decisions,
+                snapshot['state'])
 
     def send(self, saved, prompt, allow_replenishment, progress):
         demo = current_demo(self.connection)
@@ -271,12 +274,28 @@ class ManagerSession:
 
 
 def build_manager_ui(manager):
+    def action_status(message):
+        return f'<div class="action-status" role="status" aria-live="polite">{escape(message)}</div>'
+
     with gr.Blocks(title='Inventory Manager', analytics_enabled=False) as app:
         browser = gr.BrowserState()
-        loading = gr.Markdown('Loading the active simulation…')
         rows = gr.State([])
         with gr.Column(elem_id='inventory-workspace'):
-            gr.Markdown('# Inventory Manager\nReview the simulation and work with the inventory agent.')
+            gr.Markdown('# Inventory Manager')
+            with gr.Group():
+                gr.Markdown('## Simulation Controls')
+                run_status = gr.HTML('Loading the active simulation…', elem_id='simulation-status')
+                with gr.Row():
+                    with gr.Column(min_width=260):
+                        gr.Markdown('### Reset scenario\nStart a new run and clear the current demo state.')
+                        scenario = gr.Dropdown(list(SCENARIOS), label='Scenario to load', value=None)
+                        confirm = gr.Checkbox(label='Confirm reset of the inventory demo', value=False)
+                        reset = gr.Button('Reset scenario', variant='stop', interactive=False)
+                    with gr.Column(min_width=260):
+                        gr.Markdown('### Advance clock\nMove the simulated date forward and receive due orders.')
+                        days = gr.Number(value=1, label='Days to advance', minimum=1)
+                        advance = gr.Button('Advance clock', variant='primary', interactive=False)
+                loading = gr.HTML(action_status(''), elem_id='simulation-feedback')
             with gr.Row():
                 with gr.Column(scale=3, min_width=310):
                     with gr.Tabs():
@@ -309,23 +328,14 @@ def build_manager_ui(manager):
                     ordering = gr.Checkbox(label='Allow simulated orders for this request', value=False,
                                            info='Enable only when your request asks the agent to place orders.')
                     send = gr.Button('Send request', variant='primary', interactive=False)
-            with gr.Accordion('Simulation controls', open=False):
-                gr.Markdown('Reset starts a new run and clears the current demo state. Advancing the clock receives due orders.')
-                with gr.Row():
-                    scenario = gr.Dropdown(list(SCENARIOS), label='Scenario', value=None)
-                    confirm = gr.Checkbox(label='Confirm reset of the inventory demo', value=False)
-                    reset = gr.Button('Reset scenario', variant='stop', interactive=False)
-                with gr.Row():
-                    days = gr.Number(value=1, label='Days to advance', minimum=1)
-                    advance = gr.Button('Advance clock', interactive=False)
 
-        outputs = [browser, chat, dashboard, rows, table, orders, activity, decisions,
+        outputs = [browser, chat, dashboard, rows, table, orders, activity, decisions, run_status,
                    loading, request, ordering, confirm, send, reset, advance]
 
         def perform(action, saved, query, status_value, prompt='', allow=False, choice=None,
                     confirmed=False, day_count=1, progress=gr.Progress()):
             if not manager.lock.acquire(blocking=action == 'load'):
-                return (*[gr.skip()] * 8, 'An operation is already running. Wait for it to finish.',
+                return (*[gr.skip()] * 9, action_status('An operation is already running. Wait for it to finish.'),
                         *[gr.skip()] * 6)
             try:
                 notice = ''
@@ -342,13 +352,16 @@ def build_manager_ui(manager):
                 permission = False if action in ('send', 'reset') else gr.skip()
                 confirmation = False if action == 'reset' else gr.skip()
                 try:
-                    signed, history, summary, stock, pos, trace, log = manager.snapshot(saved)
+                    signed, history, summary, stock, pos, trace, log, state = manager.snapshot(saved)
                 except Exception:
-                    return (*[gr.skip()] * 8, 'Could not refresh the simulation. Reload the page before continuing.',
+                    return (*[gr.skip()] * 9, action_status('Could not refresh the simulation. Reload the page before continuing.'),
                             gr.skip(), False, False, gr.update(interactive=False),
                             gr.update(interactive=False), gr.update(interactive=False))
+                current = ('<p class="run-status">'
+                           f'<span>Current scenario<strong>{escape(state["scenario"].title())}</strong></span>'
+                           f'<span>Simulated date<strong>{escape(state["simulated_date"])}</strong></span></p>')
                 return (signed, history, summary, stock, filter_inventory(stock, query, status_value),
-                        pos, trace, log, notice, feedback, permission, confirmation,
+                        pos, trace, log, current, action_status(notice), feedback, permission, confirmation,
                         gr.update(interactive=True), gr.update(interactive=True), gr.update(interactive=True))
             finally:
                 manager.lock.release()
