@@ -10,6 +10,7 @@ from unittest import TestCase, skipUnless
 
 import psycopg
 from psycopg import errors, sql
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 
@@ -42,8 +43,8 @@ class PostgresTests(TestCase):
                 exists = connection.execute('select 1 from pg_roles where rolname = %s', (role,)).fetchone()
                 if not exists:
                     connection.execute(sql.SQL('create role {} {}').format(sql.Identifier(role), sql.SQL(attributes)))
-            for migration in ('20261129091345_inventory_stage1.sql', '20261129093943_inventory_planning_snapshot.sql'):
-                connection.execute((MIGRATIONS / migration).read_text(encoding='utf-8-sig'))
+            for migration in sorted(MIGRATIONS.glob('*.sql')):
+                connection.execute(migration.read_text(encoding='utf-8-sig'))
 
     def test_rpc_idempotency_receipts_and_rollback(self):
         with psycopg.connect(TEST_DATABASE_URL) as connection:
@@ -72,15 +73,82 @@ class PostgresTests(TestCase):
             self.assertEqual(connection.execute('select inventory.advance_clock(%s, 3)', (run_id,)).fetchone()[0],
                              date(2026, 3, 4))
             connection.execute('set local role service_role')
-            self.assertEqual(connection.execute(receive_query, (run_id,)).fetchone()[0], 1)
             self.assertEqual(connection.execute(receive_query, (run_id,)).fetchone()[0], 0)
             received = connection.execute(snapshot_query, (run_id,)).fetchone()[0]
             self.assertEqual(received['receipts'], [])
-            self.assertEqual((received['products'][0]['on_hand'], received['products'][0]['on_order']), (260, 0))
+            self.assertEqual((received['products'][0]['on_hand'], received['products'][0]['on_order']), (198, 0))
             connection.rollback()
             self.assertFalse(connection.execute('select exists(select from inventory.purchase_orders where idempotency_key=%s)',
                                                 ('rollback-smoke',)).fetchone()[0])
             self.assertEqual(connection.execute("select on_hand from inventory.stock where sku='paper'").fetchone()[0], 160)
+
+    def test_daily_sales_caps_reset_and_demand_window(self):
+        from inventory_service import InventoryService
+
+        with psycopg.connect(TEST_DATABASE_URL, row_factory=dict_row) as db, db.transaction(force_rollback=True):
+            run = db.execute("select inventory.reset_demo('disruption') as id").fetchone()['id']
+            advance = 'select * from inventory.advance_clock_with_sales(%s,%s)'
+            summary = db.execute(advance, (run, 7)).fetchone()
+            self.assertEqual(summary['simulated_date'], date(2026, 3, 8))
+            self.assertEqual(summary['orders_received'], 0)
+            self.assertEqual(db.execute('''
+                select sum(units) as total, array_agg(units order by sale_date) as days
+                from inventory.sales_history where sku='paper' and simulation_run_id=%s
+            ''', (run,)).fetchone(), {'total': 140, 'days': [20, 22, 20, 20, 22, 24, 12]})
+            self.assertEqual(db.execute('''
+                select count(*) as n from inventory.sales_history where simulation_run_id=%s
+            ''', (run,)).fetchone()['n'], 84)
+            self.assertEqual(db.execute("select on_hand from inventory.stock where sku='paper'").fetchone()['on_hand'], 20)
+
+            summary = db.execute(advance, (run, 2)).fetchone()
+            self.assertEqual(summary['simulated_date'], date(2026, 3, 10))
+            sales = db.execute("""
+                select sale_date, units, unmet_demand from inventory.sales_history
+                where sku='paper' and sale_date >= '2026-03-08' order by sale_date
+            """).fetchall()
+            self.assertEqual(sales, [
+                {'sale_date': date(2026, 3, 8), 'units': 20, 'unmet_demand': 0},
+                {'sale_date': date(2026, 3, 9), 'units': 0, 'unmet_demand': 22},
+            ])
+            snapshot = db.execute('select public.inventory_planning_snapshot(%s) as data', (run,)).fetchone()['data']
+            seed_units = db.execute("""
+                select sum(units) as total from inventory.sales_history where sku='paper'
+                and sale_date >= date '2026-03-10' - 90 and sale_date < '2026-03-01'
+            """).fetchone()['total']
+            from types import SimpleNamespace
+            client = SimpleNamespace(rpc=lambda *_: SimpleNamespace(
+                execute=lambda: SimpleNamespace(data=snapshot)))
+            demand = InventoryService(client).estimate_demand('paper')
+            self.assertEqual(demand['daily_demand'], Decimal(seed_units + 160) / 90)
+            self.assertEqual(demand['window_end'], '2026-03-09')
+
+            db.execute(advance, (run, 8))
+            later = db.execute("""
+                select array_agg(unmet_demand order by sale_date) as days
+                from inventory.sales_history where sku='paper' and sale_date >= '2026-03-15'
+            """).fetchone()['days']
+            self.assertEqual(later, [20, 22, 20])
+            self.assertEqual(db.execute("select min(on_hand) as lowest from inventory.stock").fetchone()['lowest'], 0)
+            db.execute("select inventory.reset_demo('anomaly')")
+            self.assertEqual(db.execute('select count(*) as n from inventory.sales_history').fetchone()['n'], 2160)
+
+    def test_arrival_day_sales_and_human_only_clock(self):
+        with psycopg.connect(TEST_DATABASE_URL) as db, db.transaction(force_rollback=True):
+            run = db.execute("select inventory.reset_demo('disruption')").fetchone()[0]
+            with self.assertRaises(errors.InsufficientPrivilege), db.transaction():
+                db.execute('set local role service_role')
+                db.execute('select inventory.advance_clock_with_sales(%s, 4)', (run,))
+            db.execute("update inventory.stock set on_hand=0 where sku='paper'")
+            order = draft(db, run, 'west', 'arrival-day', 'paper', 100)
+            db.execute('select public.inventory_send_order(%s,%s)', (run, order['id']))
+            db.execute('select inventory.advance_clock(%s,4)', (run,))
+            self.assertEqual(db.execute("""
+                select units, unmet_demand from inventory.sales_history
+                where sku='paper' and sale_date='2026-03-04'
+            """).fetchone(), (20, 0))
+            self.assertEqual(db.execute("select on_hand from inventory.stock where sku='paper'").fetchone()[0], 80)
+            self.assertEqual(db.execute('select received_on from inventory.purchase_orders where id=%s',
+                                        (order['id'],)).fetchone()[0], date(2026, 3, 4))
 
     def test_permission_denial_and_cumulative_cap(self):
         with psycopg.connect(TEST_DATABASE_URL) as connection:

@@ -6,7 +6,9 @@ from html import escape
 import hmac
 import json
 import os
+import errno
 from secrets import token_bytes
+import socket
 from threading import Lock
 from urllib.parse import quote, unquote, urlsplit
 
@@ -25,7 +27,8 @@ SUGGESTIONS = (
     'Show current purchase orders.',
 )
 STATUS = {'Healthy': '🟢 Healthy', 'At risk': '🟠 At risk', 'Out of stock': '🔴 Out of stock'}
-INVENTORY_COLUMNS = ['Product', 'SKU', 'On hand', 'On order', 'Position', 'Daily demand', 'Projected stockout', 'Status']
+INVENTORY_COLUMNS = ['Product', 'SKU', 'On hand', 'On order', 'Position', 'Daily demand',
+                     'Projected stockout', 'Unmet units this run', 'Status']
 CSS = """
 #inventory-workspace { max-width: 1540px; margin: auto; }
 #inventory-chat { min-width: min(100%, 330px); }
@@ -79,6 +82,10 @@ def read_dashboard(connection):
             'select public.inventory_planning_snapshot(null) as snapshot'
         ).fetchone()['snapshot']
         run_id = snapshot['state']['run_id']
+        snapshot['total_unmet_demand'] = connection.execute("""
+            select coalesce(sum(unmet_demand), 0) as total from inventory.sales_history
+            where simulation_run_id = %s
+        """, (run_id,)).fetchone()['total']
         orders = connection.execute("""
             select id, supplier, payload, total, created_on, sent_on, due_on, received_on
             from inventory.purchase_orders where run_id = %s order by created_on, id
@@ -93,6 +100,10 @@ def read_dashboard(connection):
 def inventory_rows(snapshot):
     today = date.fromisoformat(snapshot['state']['simulated_date'])
     deadline = date.fromisoformat(snapshot['state']['deadline'])
+    unmet = {}
+    for sale in snapshot['sales_history']:
+        sku = sale['sku']
+        unmet[sku] = unmet.get(sku, 0) + sale.get('unmet_demand', 0)
     rows = []
     for product in snapshot['products']:
         sku = product['sku']
@@ -106,7 +117,7 @@ def inventory_rows(snapshot):
             status = 'At risk'
         rows.append([product['name'], sku, product['on_hand'], product['on_order'],
                      product['on_hand'] + product['on_order'], round(float(demand['daily_demand']), 2),
-                     stockout.isoformat() if stockout else '', STATUS[status]])
+                     stockout.isoformat() if stockout else '', unmet.get(sku, 0), STATUS[status]])
     return rows
 
 
@@ -188,6 +199,7 @@ def overview(snapshot, inventory, orders, findings, redact):
         ('Open orders', sum(row[-1] != 'Received' for row in orders)),
         ('Out of stock', sum(row[-1] == STATUS['Out of stock'] for row in inventory)),
         ('At risk of stockout', sum(row[-1] == STATUS['At risk'] for row in inventory)),
+        ('Unmet demand this run', snapshot.get('total_unmet_demand', 0)),
     ]
     cards = ''.join(f'<div class="kpi">{escape(label)}<strong>{escape(str(value))}</strong></div>'
                     for label, value in kpis)
@@ -351,9 +363,9 @@ class ManagerSession:
         thread = self.conversation(saved, current_demo(self.connection))
         if saved != self.sign(thread):
             return 'The active run changed. Review the dashboard before advancing the clock.'
-        today = self.inventory.advance_clock(int(days), admin_database_url=self.admin_url)
-        received = self.inventory.receive_due()
-        return f'Clock advanced to {today}. Orders received: {received}.'
+        summary = self.inventory.advance_sales_clock(int(days), admin_database_url=self.admin_url)
+        return (f"Clock advanced to {summary['simulated_date']}. Orders received: {summary['orders_received']}. "
+                f"Units sold: {summary['units_sold']}. Unmet demand: {summary['unmet_demand']} units.")
 
 
 def build_manager_ui(manager):
@@ -382,7 +394,7 @@ def build_manager_ui(manager):
                         confirm = gr.Checkbox(label='Confirm reset of the inventory demo', value=False)
                         reset = gr.Button('Reset scenario', variant='stop', interactive=False, elem_id='reset-simulation')
                     with gr.Column(min_width=260):
-                        gr.Markdown('### Advance clock\nMove the simulated date forward and receive due orders.')
+                        gr.Markdown('### Advance clock\nReceive due orders and process sales through yesterday of the new date.')
                         days = gr.Number(value=1, label='Days to advance', minimum=1)
                         advance = gr.Button('Advance clock', variant='primary', interactive=False,
                                             elem_id='advance-simulation')
@@ -393,14 +405,15 @@ def build_manager_ui(manager):
                         with gr.Tab('Overview'):
                             dashboard = gr.HTML()
                         with gr.Tab('Inventory'):
-                            gr.Markdown('Demand includes annotated sales. **Out of stock** means zero on hand. '
+                            gr.Markdown('Demand estimates use actual sales, including annotated sales. '
+                                        'Unmet demand is tracked separately. **Out of stock** means zero on hand. '
                                         '**At risk** means stock remains but a shortage is forecast by the simulated deadline. '
                                         '**Healthy** means neither condition applies. Forecast horizon is 366 days.')
                             with gr.Row():
                                 search = gr.Textbox(label='Search by product or SKU')
                                 status = gr.Dropdown(['All products', *STATUS], value='All products', label='Inventory status')
                             table = gr.Dataframe(headers=INVENTORY_COLUMNS, interactive=False,
-                                                 datatype=['str', 'str', 'number', 'number', 'number', 'number', 'str', 'str'])
+                                                 datatype=['str', 'str', 'number', 'number', 'number', 'number', 'str', 'number', 'str'])
                             inventory_empty = gr.HTML()
                         with gr.Tab('Purchase Orders'):
                             orders = gr.HTML()
@@ -502,3 +515,21 @@ def launch_manager(manager, *, port=7860, root_path=None):
                theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate'),
                ssr_mode=False, mcp_server=False, enable_monitoring=False, footer_links=[])
     return app
+
+
+def launch_colab_manager(manager, proxy_origin):
+    """Try loopback ports in order and resolve Colab's proxy for the port actually used."""
+    for port in range(7860, 7880):
+        with socket.socket() as probe:
+            try:
+                probe.bind(('127.0.0.1', port))
+            except OSError as error:
+                if error.errno not in (errno.EADDRINUSE, 10048):
+                    raise
+                continue
+        try:
+            return launch_manager(manager, port=port, root_path=proxy_origin(port)), port
+        except OSError as error:
+            if 'Cannot find empty port in range' not in str(error) and error.errno not in (errno.EADDRINUSE, 10048):
+                raise
+    raise RuntimeError('No free dashboard port between 7860 and 7879. Close an unused dashboard or restart the runtime.')

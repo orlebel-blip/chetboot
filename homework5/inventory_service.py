@@ -458,6 +458,16 @@ class InventoryService:
         """Notebook utility that receives due orders without advancing the clock."""
         return self._rpc('inventory_receive_due', p_run_id=self._current_run())
 
+    def advance_sales_clock(self, days: int, *, admin_database_url: str | None = None) -> dict:
+        """Advance the simulation atomically and return the sales and receipt totals."""
+        import psycopg
+        from psycopg.rows import dict_row
+
+        with psycopg.connect(admin_database_url or _setting('INVENTORY_ADMIN_DATABASE_URL'),
+                             row_factory=dict_row) as connection:
+            return connection.execute('select * from inventory.advance_clock_with_sales(%s,%s)',
+                                      (self._current_run(), days)).fetchone()
+
     def model_tools(self) -> list[StructuredTool]:
         """Return just the typed tools intended for the model, each bound to this service."""
         methods = (self.list_inventory, self.get_sales_history, self.get_supplier_options, self.get_supplier_messages,

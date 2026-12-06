@@ -78,11 +78,11 @@ begin
       or public.inventory_receive_due(run) <> 0
   then raise exception 'Send retry, on-order, or early receipt mismatch'; end if;
   perform inventory.advance_clock(run,3);
-  if public.inventory_receive_due(run) <> 1 then raise exception 'Due order not received'; end if;
   if public.inventory_receive_due(run) <> 0
-      or (select on_hand from inventory.stock where sku='paper') <> 260
+      or (select on_hand from inventory.stock where sku='paper') <> 198
       or ((public.inventory_snapshot(run)->'products'->0)->>'on_order')::integer <> 0
-  then raise exception 'Receipt retry, stock, or on-order mismatch'; end if;
+      or (select received_on from inventory.purchase_orders where id=order_id) <> date '2026-03-04'
+  then raise exception 'Sales, receipt retry, stock, or on-order mismatch'; end if;
   perform public.inventory_record_decision(run,'{"test":true}');
   if (select count(*) from inventory.agent_decisions) <> 1 then raise exception 'No decision recorded'; end if;
 

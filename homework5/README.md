@@ -1,5 +1,26 @@
 # Inventory Agent Stage 2
 
+## Exercise 2 Task 2 setup
+
+Apply [the sales migration](migrations/20261206190000_inventory_sales_over_time.sql) once to
+the existing Supabase project after the two prior migrations. The extended Colab notebook
+checks the migration and starts the private Gradio dashboard with **Run all**. Keep Colab
+open for the private new-tab link. If browser storage partitioning blocks the link, use the
+embedded dashboard and **Reload dashboard** to keep the conversation in the same browser context.
+
+Clock advancement processes every product from the starting day through the day before the
+new simulated date. It receives due deliveries before sales and puts arrivals on the new date
+into stock for that day. Future sales use each product's seeded base quantity with the instructor
+example's Monday–Sunday multipliers of 1.10, 1.00, 1.00, 1.10, 1.20, 0.60, and 1.00, rounded to
+whole units. The original seed used different additive offsets and its historical rows are preserved.
+An existing run begins generating sales on its current date, with no retroactive stock adjustments.
+An explicit scenario reset clears the outgoing run's generated sales and restores opening stock.
+
+The order lifecycle demonstration now shows 198 reams on March 4 after 62 sales and a
+100-ream receipt. The demand estimator still averages actual sales over the preceding 90 days.
+Unmet demand is tracked separately and can indicate that the estimate understates customer demand.
+March 15 remains the original scenario planning deadline. Planning farther out requires a new horizon.
+
 `InventoryService` provides deterministic analysis and simulated order tools for the Stage 1 database. It uses Python 3.12 and the pinned packages in `requirements.txt`. No language model is needed to run it.
 
 Set `SUPABASE_URL` and `SUPABASE_KEY` in environment variables or Colab Secrets. The key must authorize `service_role`. The service binds to the active run on its first read, and its write RPCs carry that run ID. An operator reset rebinds the same service instance to the new run. `model_tools()` exposes the typed analysis, order and decision tools. The reset, clock and receipt methods are notebook utilities. Reset and clock advancement use `INVENTORY_ADMIN_DATABASE_URL` for the existing administrator-only PostgreSQL functions.

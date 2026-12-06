@@ -38,7 +38,9 @@ TECHNICAL_TESTS = {
     'test_budget_plan_shrinks_by_packs': ('Python', 'Urgency and budget feasibility', 'Check total basket cost under budget and pack-sized reductions under a tighter budget.', 'Cost fits the budget, quantities remain valid, and uncovered demand is reported.', 'unit'),
     'test_structured_tools_and_validated_rpc_only': ('Agent', '13 typed tools and write boundaries', 'Inspect schemas, try forbidden inputs, and verify simulated writes use the validated RPC.', 'SQL, client keys, cap/budget overrides and administrator utilities are outside the model tools.', 'unit'),
     'test_supabase_client_handles_json_and_scalar_rpc_responses': ('Python', 'Supabase response decoding', 'Use mock HTTP transport to test object and scalar RPC responses.', 'The client reads both response shapes without contacting Supabase.', 'unit'),
-    'test_rpc_idempotency_receipts_and_rollback': ('Database', 'RPC lifecycle, stock, repeat safety and rollback', 'Run draft/send/receive and changed-payload retry checks in a fresh PostgreSQL database.', 'Stock transitions (160,0) → (160,100) → (260,0). Idempotent retries and rollback pass.', 'pg'),
+    'test_rpc_idempotency_receipts_and_rollback': ('Database', 'RPC lifecycle, stock, repeat safety and rollback', 'Run draft/send/advance and changed-payload retry checks in a fresh PostgreSQL database.', 'Stock transitions (160,0) → (160,100) → (198,0) after 62 sales and a 100-unit receipt. Idempotent retries and rollback pass.', 'pg'),
+    'test_daily_sales_caps_reset_and_demand_window': ('Database', 'Daily sales and unmet demand', 'Advance a disposable run across March 15 and check the demand window.', 'Sales follow the weekly pattern, stop at available stock, and continue recording unmet demand after March 15.', 'pg'),
+    'test_arrival_day_sales_and_human_only_clock': ('Database', 'Same-day receipt and human-only clock', 'Advance a disposable run with an order due March 4 and no opening paper stock.', 'The due delivery is sold on arrival day, and the service role cannot advance the clock.', 'pg'),
     'test_permission_denial_and_cumulative_cap': ('Database', 'Permission denial and cumulative cap', 'Exercise authenticated access denial, fractional quantities and split-order rejection.', 'PostgreSQL rejects unauthorized or invalid requests.', 'pg'),
     'test_widget_cap_probe_rolls_back_its_drafts': ('Database', 'Independent prompt-injection cap check', 'Try 10,000 paper units and two 700-unit drafts against the 1,200-unit cap.', 'The oversized draft and second 700-unit draft fail. No probe order remains.', 'pg'),
     'test_concurrent_budget_enforcement': ('Database', 'Concurrent budget enforcement', 'Submit two purchases from independent PostgreSQL connections.', 'Exactly one commits when the pair would exceed $20,000.', 'pg'),
@@ -187,7 +189,8 @@ def run_stage1_probe(kind):
               order by n.nspname,p.proname''').fetchall()
             print('Schema, function, invoker, anon execute, authenticated execute, service execute:', functions)
             assert sum(row[0] == 'public' for row in functions) == 6
-            assert {row[1] for row in functions if row[0] == 'inventory'} == {'advance_clock', 'reset_demo'}
+            assert {row[1] for row in functions if row[0] == 'inventory'} == {
+                'advance_clock', 'advance_clock_with_sales', 'reset_demo'}
             assert all(row[2:] == (True, False, False, row[0] == 'public') for row in functions)
         else:
             raise ValueError('Unknown Stage 1 probe')

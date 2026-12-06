@@ -94,10 +94,13 @@ print('OpenAI tool calling and the deployed inventory checkpoint schema are read
 ## Exercise 2 · Inventory Manager
 
 Choose **Runtime → Run all** to set up the private dashboard.
+Apply the Task 2 migration in the existing Supabase project once before running this notebook.
 
 Use **Reload dashboard** inside the private Gradio panel to reload the dashboard only.
 Use the same browser profile and running Colab session to restore the conversation.
 A new Gradio server starts a new browser session. All orders and receipts are simulated.
+Colab's private **Open dashboard in a new tab** link may be blocked by browser storage
+partitioning. The inline dashboard is the supported fallback and retains its own conversation.
 
 Use one control surface at a time. The original Exercise 1 demonstration cells are
 available below for reference and testing.
@@ -109,20 +112,24 @@ available below for reference and testing.
 
 from google.colab import output
 
-GRADIO_PORT = 7860
-# Match the origin used by serve_kernel_port_as_iframe. Keep the proxy URL's
-# query and fragment in the browser so they never enter Gradio's config.
-proxy_origin = output.eval_js(
-    f"(async () => new URL(await google.colab.kernel.proxyPort({GRADIO_PORT}, {{cache: false}})).origin)()",
-    timeout_sec=20,
-)
+if not db.execute("select to_regprocedure('inventory.advance_clock_with_sales(uuid,integer)') is not null as ready").fetchone()['ready']:
+    raise RuntimeError('Apply migrations/20261206190000_inventory_sales_over_time.sql to the existing Supabase project first.')
+
+def colab_proxy_origin(port):
+    # Keep proxy tokens and fragments in the browser.
+    return output.eval_js(
+        f"(async () => new URL(await google.colab.kernel.proxyPort({port}, {{cache: false}})).origin)()",
+        timeout_sec=20,
+    )
+
 if 'manager_app' in globals():
     manager_app.close()
-manager_app = launch_manager(ManagerSession(
+manager_app, manager_port = launch_colab_manager(ManagerSession(
     db, inventory, graph, colab_secret('SUPABASE_DB_URI'),
     secret_values=[colab_secret(name) for name in ('SUPABASE_URL', 'SUPABASE_KEY', 'OPENAI_API_KEY')],
-), port=GRADIO_PORT, root_path=proxy_origin)
-output.serve_kernel_port_as_iframe(GRADIO_PORT, height=950)
+), colab_proxy_origin)
+output.serve_kernel_port_as_window(manager_port, anchor_text='Open dashboard in a new tab', skip_warning=True)
+output.serve_kernel_port_as_iframe(manager_port, height=950)
 ''')
 
     markdown('scenario-panel-heading', '''
@@ -204,7 +211,7 @@ if FOLLOW_UP is not None:
 ''')
 
     markdown('receive-heading', '## Advance the clock and receive due orders')
-    code('receive', '''
+    receive = '''
 DAYS_TO_ADVANCE = None  # Set a positive integer to simulate elapsed days.
 
 if DAYS_TO_ADVANCE is not None:
@@ -214,7 +221,17 @@ if DAYS_TO_ADVANCE is not None:
     print('Simulated date:', inventory.advance_clock(DAYS_TO_ADVANCE,
           admin_database_url=colab_secret('SUPABASE_DB_URI')))
     print('Orders received:', inventory.receive_due())
-''')
+'''
+    if exercise2:
+        receive = receive.split("    print('Simulated date:'", 1)[0] + '''
+    advance = inventory.advance_sales_clock(DAYS_TO_ADVANCE,
+          admin_database_url=colab_secret('SUPABASE_DB_URI'))
+    print('Simulated date:', advance['simulated_date'])
+    print('Orders received:', advance['orders_received'])
+    print('Units sold:', advance['units_sold'])
+    print('Unmet demand:', advance['unmet_demand'])
+'''
+    code('receive', receive)
 
     markdown('close-heading', '## Close connections\n\nSet the switch to `True` when finished. Leave it `False` during Run all.')
     close = '''

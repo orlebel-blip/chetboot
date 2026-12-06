@@ -348,10 +348,10 @@ class NotebookTests(TestCase):
             compile(cell.source, cell.id, 'exec')
             self.assertEqual(cell.outputs, [])
             self.assertIsNone(cell.execution_count)
-        self.assertEqual(cells['inventory-service'].source, (ROOT / 'inventory_service.py').read_text(encoding='utf-8').strip())
-        # Each submitted notebook carries the exact source used to generate its own graph.
+        # Each submitted notebook carries the exact sources used for its own version.
         bundle = cells['technical-bundle'].source.split('TECHNICAL_BUNDLE = ', 1)[1].strip("'")
         assets = json.loads(decompress(b64decode(bundle)))
+        self.assertEqual(cells['inventory-service'].source, assets['inventory_service.py'].strip())
         self.assertEqual(cells['inventory-graph'].source, assets['inventory_agent.py']
                          .replace('from inventory_service import InventoryInputError, InventoryService\n', '').strip())
 

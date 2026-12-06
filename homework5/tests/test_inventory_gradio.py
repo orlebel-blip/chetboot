@@ -10,7 +10,8 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from inventory_agent import build_inventory_graph, thread_config
-from inventory_gradio import ManagerSession, STATUS, activity_rows, build_manager_ui, filter_inventory, render_records
+from inventory_gradio import (ManagerSession, STATUS, activity_rows, build_manager_ui, filter_inventory,
+                              launch_colab_manager, render_records)
 from inventory_service import InventoryService
 from test_inventory_service import FakeSupabase, fixtures
 
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ScriptedManagerModel:
     def bind_tools(self, tools):
         assert len(tools) == 13
-        assert not {'reset_scenario', 'advance_clock', 'receive_due'} & {tool.name for tool in tools}
+        assert not {'reset_scenario', 'advance_clock', 'advance_sales_clock', 'receive_due'} & {tool.name for tool in tools}
         return self
 
     def invoke(self, messages):
@@ -102,8 +103,7 @@ def test_human_controls_require_confirmation_and_current_run():
     manager, snapshot, orders, decisions = manager_fixture()
     service = manager.inventory
     with (patch('inventory_gradio.read_dashboard', return_value=(snapshot, orders, decisions)),
-          patch.object(service, 'reset_scenario') as reset, patch.object(service, 'advance_clock') as clock,
-          patch.object(service, 'receive_due') as receive):
+          patch.object(service, 'reset_scenario') as reset, patch.object(service, 'advance_sales_clock') as clock):
         token = manager.snapshot(None)[0]
         assert 'confirm' in manager.reset(token, 'anomaly', False)
         reset.assert_not_called()
@@ -111,15 +111,27 @@ def test_human_controls_require_confirmation_and_current_run():
         reset.assert_called_once_with('anomaly', admin_database_url=None)
         assert 'whole number' in manager.advance(token, 1.5)
         clock.assert_not_called()
-        clock.return_value = '2026-03-03'
-        receive.return_value = 1
-        assert '2026-03-03' in manager.advance(token, 2)
+        clock.return_value = {'simulated_date': '2026-03-03', 'orders_received': 1,
+                              'units_sold': 360, 'unmet_demand': 22}
+        assert 'Clock advanced to 2026-03-03. Orders received: 1. Units sold: 360. Unmet demand: 22 units.' == manager.advance(token, 2)
         clock.assert_called_once_with(2, admin_database_url=None)
-        receive.assert_called_once_with()
         snapshot['state'].update(run_id=str(uuid4()), scenario='anomaly')
         assert manager.snapshot(token)[0] != token
         assert 'active run changed' in manager.advance(token, 2)
         assert 'active run changed' in manager.reset(token, 'anomaly', True)
+
+
+def test_colab_uses_proxy_for_port_that_successfully_starts():
+    manager, *_ = manager_fixture()
+    origin = Mock(side_effect=lambda port: f'https://port-{port}.example.test')
+    with (patch('inventory_gradio.socket.socket') as socket,
+          patch('inventory_gradio.launch_manager') as launch):
+        socket.return_value.__enter__.return_value.bind.side_effect = [OSError(10048, 'in use'), None, None]
+        launch.side_effect = [OSError('Cannot find empty port in range'), launch.return_value]
+        app, port = launch_colab_manager(manager, origin)
+    assert port == 7862 and app is launch.return_value
+    assert [call.args[0] for call in origin.call_args_list] == [7861, 7862]
+    launch.assert_called_with(manager, port=7862, root_path='https://port-7862.example.test')
 
 
 def test_gradio_components_bind_private_events_and_use_browser_storage():
@@ -173,6 +185,7 @@ def test_extended_colab_is_self_contained_and_generated_from_current_source():
         compile(cell.source, cell.id, 'exec')
         assert cell.outputs == [] and cell.execution_count is None
     graph = (ROOT / 'inventory_agent.py').read_text(encoding='utf-8')
+    assert cells['inventory-service'].source == (ROOT / 'inventory_service.py').read_text(encoding='utf-8').strip()
     assert cells['inventory-graph'].source == graph.replace(
         'from inventory_service import InventoryInputError, InventoryService\n', '').strip()
     source = (ROOT / 'inventory_gradio.py').read_text(encoding='utf-8')
@@ -182,3 +195,5 @@ def test_extended_colab_is_self_contained_and_generated_from_current_source():
     assert 'return open_agent(' in cells['configure'].source
     assert 'share=False' in cells['gradio-manager'].source
     assert 'serve_kernel_port_as_iframe' in cells['gradio-manager'].source
+    assert 'serve_kernel_port_as_window(manager_port' in cells['gradio-manager'].source
+    assert 'advance_sales_clock' in cells['receive'].source
