@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from inventory_agent import build_inventory_graph, thread_config
-from inventory_gradio import ManagerSession, STATUS, activity_rows, build_manager_ui, filter_inventory
+from inventory_gradio import ManagerSession, STATUS, activity_rows, build_manager_ui, filter_inventory, render_records
 from inventory_service import InventoryService
 from test_inventory_service import FakeSupabase, fixtures
 
@@ -138,6 +138,10 @@ def test_gradio_components_bind_private_events_and_use_browser_storage():
         assert component['id'] < first_tab
     assert sum(item['type'] == 'browserstate' for item in components) == 1
     assert all(dep['api_visibility'] == 'private' for dep in config['dependencies'])
+    chat, = [item for item in components if item['type'] == 'chatbot']
+    assert chat['props']['render_markdown'] and chat['props']['sanitize_html']
+    status, = [item for item in components if item['props'].get('label') == 'Inventory status']
+    assert status['props']['value'] == 'All products'
 
 
 def test_activity_keeps_failure_and_recovery_without_model_reasoning_or_secrets():
@@ -152,8 +156,12 @@ def test_activity_keeps_failure_and_recovery_without_model_reasoning_or_secrets(
         ToolMessage(content='Retrieved current inventory', name='list_inventory', tool_call_id='second'),
     ], manager.descriptions, manager.redact)
     assert [row[2] for row in trace] == ['Failed', 'Succeeded']
-    assert trace[0][-1] == 'Invalid SKU [redacted]'
+    assert trace[0][3] == 'Invalid SKU [redacted]'
+    assert '"sku": "missing"' in trace[0][4]
     assert 'private thoughts' not in repr(trace)
+    _, tool_html, log_html = render_records([], trace, [['2026-03-01', '{"rationale":"<script>bad</script>"}']])
+    assert 'Failed' in tool_html and 'Original input and result' in tool_html
+    assert 'Original decision record' in log_html and '&lt;script&gt;bad&lt;/script&gt;' in log_html
 
 
 def test_extended_colab_is_self_contained_and_generated_from_current_source():

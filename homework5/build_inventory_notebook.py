@@ -95,9 +95,9 @@ print('OpenAI tool calling and the deployed inventory checkpoint schema are read
 
 Choose **Runtime → Run all** to set up the private dashboard.
 
-Use the private Gradio panel below. Reload the panel in the same browser profile and
-running Colab session to restore its conversation. A new Gradio server starts a new
-browser session. All orders and receipts are simulated.
+Use **Reload dashboard** inside the private Gradio panel to reload the dashboard only.
+Use the same browser profile and running Colab session to restore the conversation.
+A new Gradio server starts a new browser session. All orders and receipts are simulated.
 
 Use one control surface at a time. The original Exercise 1 demonstration cells are
 available below for reference and testing.
