@@ -211,6 +211,11 @@ def current_demo(connection) -> dict:
     return connection.execute('select run_id, scenario, simulated_date, deadline, budget from inventory.demo_state where singleton').fetchone()
 
 
+def open_agent(url: str, key: str, dsn: str, model_name: str, api_key: str):
+    """Open the existing inventory agent and its checkpoint session."""
+    return connect_session(url, key, dsn, model_name, api_key)
+
+
 def order_summary(connection, run_id: UUID) -> list[dict]:
     return connection.execute('''
         select id, supplier, idempotency_key, payload as lines, total, sent_on, due_on, received_on
@@ -312,19 +317,24 @@ def _show(message) -> None:
         print('User:', message.content)
 
 
-def run_turn(graph, connection, thread_id: str, prompt: str, *, allow_replenishment: bool = False) -> list:
+def run_turn(graph, connection, thread_id: str, prompt: str, *, allow_replenishment: bool = False,
+             on_message=None, show: bool = True) -> list:
     config = thread_config(thread_id, allow_replenishment)
     _turn_scope(connection, config)
-    print('Thread ID:', thread_id, flush=True)
     user_message = HumanMessage(content=prompt)
-    _show(user_message)
+    if show:
+        print('Thread ID:', thread_id, flush=True)
+        _show(user_message)
     emitted = []
     try:
         for update in graph.stream({'messages': [user_message]}, config=config, stream_mode='updates', durability='sync'):
             for node_output in update.values():
                 for message in (node_output or {}).get('messages', []):
-                    _show(message)
+                    if show:
+                        _show(message)
                     emitted.append(message)
+                    if on_message is not None:
+                        on_message(message)
     except Exception:
         raise RuntimeError('The turn ended without a confirmed final result. A write may have completed. '
                            'Keep the thread ID, inspect the outcome and avoid replaying with new keys.') from None

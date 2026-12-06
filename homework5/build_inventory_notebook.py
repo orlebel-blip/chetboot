@@ -1,6 +1,7 @@
 """Generate the self-contained Colab artifact from the Python sources."""
 
 from pathlib import Path
+from argparse import ArgumentParser
 from base64 import b64encode
 import gzip
 import json
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / 'inventory_agent_colab.ipynb'
 
 
-def generate():
+def generate(*, exercise2=False):
     make = nbformat.v4
     cells = []
 
@@ -25,6 +26,8 @@ def generate():
         cells.append(make.new_code_cell(source, id=cell_id))
 
     pins = (ROOT / 'requirements.lock').read_text(encoding='utf-8').splitlines()
+    if exercise2:
+        pins.extend((ROOT / 'requirements-gradio.txt').read_text(encoding='utf-8').splitlines())
     markdown('intro', '''
 # Inventory agent
 
@@ -52,7 +55,7 @@ The checkpoint schema is already migrated. Keep the connection open during the s
     code('inventory-graph', agent_source.replace(local_import, ''))
 
     markdown('configure-heading', '## Connect using Colab Secrets')
-    code('configure', '''
+    configure = '''
 from google.colab import userdata
 
 
@@ -79,6 +82,38 @@ db, inventory, graph, session_cleanup = connect_colab_session()
 thread_id = globals().get('thread_id')
 last_turn = []
 print('OpenAI tool calling and the deployed inventory checkpoint schema are ready.')
+'''
+    if exercise2:
+        configure = configure.replace('return connect_session(', 'return open_agent(')
+        configure = configure.replace("if 'session_cleanup' in globals()", "if 'manager_app' in globals():\n"
+                                      "    manager_app.close()\n\nif 'session_cleanup' in globals()")
+    code('configure', configure)
+
+    if exercise2:
+        markdown('gradio-heading', '''
+## Exercise 2 · Inventory Manager
+
+Use the private Gradio panel below. Reload the panel in the same browser profile and
+running Colab session to restore its conversation. A new Gradio server starts a new
+browser session. All orders and receipts are simulated.
+
+Use one control surface at a time. The original Exercise 1 demonstration cells are
+available below for reference and testing.
+''')
+        source = (ROOT / 'inventory_gradio.py').read_text(encoding='utf-8')
+        source = '\n'.join(line for line in source.splitlines()
+                           if not line.startswith(('from inventory_agent import ', 'from inventory_service import ')))
+        code('gradio-manager', source + '''
+
+from google.colab import output
+
+if 'manager_app' in globals():
+    manager_app.close()
+manager_app = launch_manager(ManagerSession(
+    db, inventory, graph, colab_secret('SUPABASE_DB_URI'),
+    secret_values=[colab_secret(name) for name in ('SUPABASE_URL', 'SUPABASE_KEY', 'OPENAI_API_KEY')],
+))
+output.serve_kernel_port_as_iframe(7860, height=950)
 ''')
 
     markdown('scenario-panel-heading', '''
@@ -173,14 +208,18 @@ if DAYS_TO_ADVANCE is not None:
 ''')
 
     markdown('close-heading', '## Close connections\n\nSet the switch to `True` when finished. Leave it `False` during Run all.')
-    code('close', '''
+    close = '''
 CLOSE_SESSION = False
 
 if CLOSE_SESSION and session_cleanup is not None:
     session_cleanup.close()
     db = inventory = graph = session_cleanup = None
     print('Connections closed. Keep the thread ID to restore the conversation later.')
-''')
+'''
+    if exercise2:
+        close = close.replace('    session_cleanup.close()', "    if 'manager_app' in globals():\n"
+                              "        manager_app.close()\n    session_cleanup.close()")
+    code('close', close)
 
     close_cells = cells[-2:]
     notebook = make.new_notebook(cells=cells[:-2], metadata={
@@ -230,6 +269,7 @@ display(technical_controls)
              'inventory_technical.py', 'verify_stage1.sql')]
     paths += sorted((ROOT / 'migrations').glob('*.sql'))
     paths += sorted((ROOT / 'tests').glob('test_*.py'))
+    paths = [path for path in paths if path.name != 'test_inventory_gradio.py']
     for path in paths:
         assets[path.relative_to(ROOT).as_posix()] = path.read_text(encoding='utf-8-sig')
     bundle = b64encode(gzip.compress(json.dumps(assets, ensure_ascii=False).encode(), mtime=0)).decode()
@@ -240,4 +280,8 @@ display(technical_controls)
 
 
 if __name__ == '__main__':
-    nbformat.write(generate(), OUTPUT)
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('--exercise-2', action='store_true', help='Generate the extended Gradio notebook')
+    options = parser.parse_args()
+    output = ROOT / 'inventory_agent_extended_colab.ipynb' if options.exercise_2 else OUTPUT
+    nbformat.write(generate(exercise2=options.exercise_2), output)

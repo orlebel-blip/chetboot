@@ -1,9 +1,12 @@
 """Validate and execute the notebook's inline graph in isolated subprocesses."""
 
+from base64 import b64decode
 from contextlib import redirect_stdout
 from decimal import Decimal
+from gzip import decompress
 from importlib.util import find_spec
 from io import StringIO
+import json
 from os import getenv
 from pathlib import Path
 from subprocess import run
@@ -346,7 +349,10 @@ class NotebookTests(TestCase):
             self.assertEqual(cell.outputs, [])
             self.assertIsNone(cell.execution_count)
         self.assertEqual(cells['inventory-service'].source, (ROOT / 'inventory_service.py').read_text(encoding='utf-8').strip())
-        self.assertEqual(cells['inventory-graph'].source, (ROOT / 'inventory_agent.py').read_text(encoding='utf-8')
+        # Each submitted notebook carries the exact source used to generate its own graph.
+        bundle = cells['technical-bundle'].source.split('TECHNICAL_BUNDLE = ', 1)[1].strip("'")
+        assets = json.loads(decompress(b64decode(bundle)))
+        self.assertEqual(cells['inventory-graph'].source, assets['inventory_agent.py']
                          .replace('from inventory_service import InventoryInputError, InventoryService\n', '').strip())
 
     @skipUnless(TEST_URL, 'Configure a fresh local PostgreSQL NOTEBOOK_TEST_DATABASE_URL')

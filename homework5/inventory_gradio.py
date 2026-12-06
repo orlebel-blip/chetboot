@@ -1,0 +1,388 @@
+"""Manager-facing Gradio UI for the existing inventory simulation."""
+
+from datetime import date, timedelta
+from decimal import Decimal
+from html import escape
+import hmac
+import json
+from secrets import token_bytes
+from threading import Lock
+from urllib.parse import quote, unquote, urlsplit
+
+import gradio as gr
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from inventory_agent import SCENARIOS, current_demo, new_thread_id, run_turn, thread_config
+from inventory_service import InventoryService
+
+
+SUGGESTIONS = (
+    'Show products at risk of stockout.',
+    'Analyze current inventory demand.',
+    'Recommend a replenishment plan.',
+    'Review supplier messages.',
+    'Show current purchase orders.',
+)
+STATUS = {'Healthy': '🟢 Healthy', 'At risk': '🟠 At risk', 'Out of stock': '🔴 Out of stock'}
+INVENTORY_COLUMNS = ['Product', 'SKU', 'On hand', 'On order', 'Position', 'Daily demand', 'Projected stockout', 'Status']
+ORDER_COLUMNS = ['Order ID', 'Supplier', 'Products and quantities', 'Total', 'Created', 'Sent', 'Expected', 'Status']
+ACTIVITY_COLUMNS = ['Tool', 'Action', 'Outcome', 'Result']
+CSS = """
+#inventory-workspace { max-width: 1540px; margin: auto; }
+#inventory-chat { min-width: min(100%, 330px); }
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 12px; }
+.kpi { border: 1px solid var(--border-color-primary); border-radius: 10px; padding: 14px; }
+.kpi strong { display: block; margin-top: 5px; font-size: 1.25rem; }
+.budget-progress { display: block; width: 100%; accent-color: #0f766e; margin: 12px 0; }
+"""
+
+
+def read_dashboard(connection):
+    """Read a consistent view through existing database objects."""
+    with connection.transaction():
+        connection.execute('set transaction isolation level repeatable read, read only')
+        snapshot = connection.execute(
+            'select public.inventory_planning_snapshot(null) as snapshot'
+        ).fetchone()['snapshot']
+        run_id = snapshot['state']['run_id']
+        orders = connection.execute("""
+            select id, supplier, payload, total, created_on, sent_on, due_on, received_on
+            from inventory.purchase_orders where run_id = %s order by created_on, id
+        """, (run_id,)).fetchall()
+        decisions = connection.execute("""
+            select decided_on, details from inventory.agent_decisions
+            where run_id = %s order by decided_on, id
+        """, (run_id,)).fetchall()
+    return snapshot, orders, decisions
+
+
+def inventory_rows(snapshot):
+    today = date.fromisoformat(snapshot['state']['simulated_date'])
+    deadline = date.fromisoformat(snapshot['state']['deadline'])
+    rows = []
+    for product in snapshot['products']:
+        sku = product['sku']
+        demand = InventoryService._demand(snapshot, sku)
+        receipts = InventoryService._receipts(snapshot, sku, today)
+        stockout = InventoryService._stockout(today, product['on_hand'], demand['units'], receipts)
+        status = 'Healthy'
+        if product['on_hand'] == 0:
+            status = 'Out of stock'
+        elif stockout and stockout <= deadline:
+            status = 'At risk'
+        rows.append([product['name'], sku, product['on_hand'], product['on_order'],
+                     product['on_hand'] + product['on_order'], round(float(demand['daily_demand']), 2),
+                     stockout.isoformat() if stockout else '', STATUS[status]])
+    return rows
+
+
+def filter_inventory(rows, search, status):
+    query = (search or '').strip().casefold()
+    return [row for row in rows if (not query or any(query in cell.casefold() for cell in row[:2]))
+            and (status == 'All' or row[-1] == STATUS.get(status))]
+
+
+def order_rows(snapshot, orders):
+    suppliers = {supplier['code']: supplier['name'] for supplier in snapshot['suppliers']}
+    return [[str(order['id']), suppliers.get(order['supplier'], order['supplier']),
+             ', '.join(f"{line['sku']} × {line['quantity']}" for line in order['payload']),
+             f"${order['total']:,.2f}", str(order['created_on']), str(order['sent_on'] or ''),
+             str(order['due_on'] or ''),
+             'Received' if order['received_on'] else 'Sent' if order['sent_on'] else 'Draft']
+            for order in orders]
+
+
+def overview(snapshot, inventory, orders, findings, redact):
+    state = snapshot['state']
+    budget = Decimal(str(state['budget']))
+    used = Decimal(str(snapshot['budget_reserved']))
+    percent = float(used / budget * 100) if budget else 0
+    kpis = [
+        ('Simulated date', state['simulated_date']),
+        ('Scenario', state['scenario'].title()),
+        ('Remaining budget', f"${budget - used:,.2f}"),
+        ('Total budget', f"${budget:,.2f}"),
+        ('Budget used', f"${used:,.2f}"),
+        ('Open orders', sum(row[-1] != 'Received' for row in orders)),
+        ('Out of stock', sum(row[-1] == STATUS['Out of stock'] for row in inventory)),
+        ('At risk of stockout', sum(row[-1] == STATUS['At risk'] for row in inventory)),
+    ]
+    cards = ''.join(f'<div class="kpi">{escape(label)}<strong>{escape(str(value))}</strong></div>'
+                    for label, value in kpis)
+    facts, forecasts = [], []
+    for row in inventory:
+        if row[-1] == STATUS['Out of stock']:
+            facts.append(f'{row[0]} is out of stock.')
+        if row[-1] == STATUS['At risk']:
+            forecasts.append(f'{row[0]} is projected to run short on {row[6]}.')
+    today = date.fromisoformat(state['simulated_date'])
+    for sale in snapshot['sales_history']:
+        if sale['annotation'] and today - timedelta(days=90) <= date.fromisoformat(sale['sale_date']) < today:
+            facts.append(f"Annotated sale for {sale['sku']} on {sale['sale_date']}.")
+    if budget - used <= 0:
+        facts.append('No budget remains for new drafts.')
+    if snapshot.get('supplier_message'):
+        facts.append('A supplier message is available. Ask the agent to review its evidence and flag suspicious requests.')
+    sections = []
+    for heading, items, empty in (
+        ('Database facts', facts, 'No inventory alerts.'),
+        ('Stockout forecasts', forecasts, 'No additional stockouts projected by the scenario deadline.'),
+        ('Recorded agent findings', findings, 'No findings have been recorded for this run.'),
+    ):
+        entries = ''.join(f'<li>{escape(redact(item))}</li>' for item in (items or [empty]))
+        sections.append(f'<h3>{heading}</h3><ul>{entries}</ul>')
+    return (f'<div class="kpis">{cards}</div>'
+            f'<progress class="budget-progress" aria-label="Budget used" value="{percent:.2f}" max="100"></progress>'
+            f'<p>{percent:.1f}% of budget used</p><h2>Alerts</h2>{"".join(sections)}'
+            '<p>See Activity Log for the complete decision records and tool results.</p>')
+
+
+def message_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return '\n'.join(part if isinstance(part, str) else part['text']
+                         for part in content
+                         if isinstance(part, str) or (isinstance(part, dict) and part.get('type') == 'text'
+                                                      and isinstance(part.get('text'), str)))
+    return ''
+
+
+def activity_rows(messages, descriptions, redact):
+    calls = {}
+    activity = []
+    for message in messages:
+        if isinstance(message, AIMessage):
+            for call in message.tool_calls:
+                name = call['name']
+                calls[call['id']] = [name, descriptions.get(name, 'Agent requested this tool.'), 'Requested', '']
+                activity.append(calls[call['id']])
+        elif isinstance(message, ToolMessage):
+            row = calls.get(message.tool_call_id)
+            if row is None:
+                row = [message.name or 'Tool', 'Agent tool result', '', '']
+                activity.append(row)
+            row[2:] = ['Failed' if message.status == 'error' else 'Succeeded', message_text(message.content)]
+    return [[redact(cell) for cell in row] for row in activity]
+
+
+class ManagerSession:
+    def __init__(self, connection, inventory, graph, admin_url, secret_values=()):
+        self.connection = connection
+        self.inventory = inventory
+        self.graph = graph
+        self.admin_url = admin_url
+        self.lock = Lock()
+        self.signing_key = token_bytes(32)
+        secrets = set(filter(None, (*secret_values, admin_url)))
+        if admin_url:
+            password = urlsplit(admin_url).password
+            if password:
+                secrets.update((password, unquote(password)))
+        self.redactions = sorted(secrets | {quote(value, safe='') for value in secrets}, key=len, reverse=True)
+        self.descriptions = {
+            tool.name: tool.description.removeprefix('Read-only. ').split('. ')[0].rstrip('.') + '.'
+            for tool in inventory.model_tools()
+        }
+
+    def redact(self, text):
+        for secret in self.redactions:
+            text = text.replace(secret, '[redacted]')
+        return text
+
+    def sign(self, thread):
+        mac = hmac.digest(self.signing_key, thread.encode(), 'sha256').hex()
+        return f'{thread}.{mac}'
+
+    def conversation(self, saved, demo):
+        if isinstance(saved, str) and len(saved) < 180 and saved.count('.') == 1 and saved.isascii():
+            thread, _ = saved.split('.')
+            if hmac.compare_digest(saved, self.sign(thread)):
+                thread_config(thread)
+                if thread.split(':')[:2] == [demo['scenario'], str(demo['run_id'])]:
+                    return thread
+        return new_thread_id(demo)
+
+    def snapshot(self, saved):
+        snapshot, orders, decisions = read_dashboard(self.connection)
+        thread = self.conversation(saved, snapshot['state'])
+        messages = self.graph.get_state(thread_config(thread)).values.get('messages', [])
+        chat = [{'role': 'user' if isinstance(msg, HumanMessage) else 'assistant',
+                 'content': self.redact(message_text(msg.content))}
+                for msg in messages if isinstance(msg, HumanMessage) or
+                (isinstance(msg, AIMessage) and not msg.tool_calls and message_text(msg.content))]
+        inventory = inventory_rows(snapshot)
+        orders = order_rows(snapshot, orders)
+        findings = []
+        for row in decisions:
+            details = row['details']
+            if isinstance(details, dict):
+                for label, field in (('Rationale', 'rationale'), ('Lead-time overrides', 'lead_time_overrides')):
+                    if details.get(field):
+                        findings.append(f'{label}: {details[field]}')
+        decisions = [[str(row['decided_on']), self.redact(json.dumps(row['details'], indent=2, default=str))]
+                     for row in decisions]
+        return (self.sign(thread), chat, overview(snapshot, inventory, orders, findings[-4:], self.redact),
+                inventory, orders, activity_rows(messages, self.descriptions, self.redact), decisions)
+
+    def send(self, saved, prompt, allow_replenishment, progress):
+        demo = current_demo(self.connection)
+        thread = self.conversation(saved, demo)
+        if saved != self.sign(thread):
+            return self.sign(thread), 'The active run changed. Review the refreshed dashboard before sending.'
+        if not prompt.strip():
+            return saved, 'Enter a request.'
+        progress(0, desc='Agent is processing your request')
+
+        def on_message(message):
+            if isinstance(message, AIMessage) and message.tool_calls:
+                names = ', '.join(self.redact(call['name']) for call in message.tool_calls)
+                progress(None, desc=f'Tools requested: {names}')
+            elif isinstance(message, ToolMessage):
+                outcome = 'failed' if message.status == 'error' else 'completed'
+                progress(None, desc=f'{self.redact(message.name or "Tool")} {outcome}')
+
+        try:
+            run_turn(self.graph, self.connection, thread, self.redact(prompt.strip()),
+                     allow_replenishment=allow_replenishment, on_message=on_message, show=False)
+        except Exception:
+            return saved, 'The turn ended without a confirmed final response. Review orders and activity before retrying.'
+        return saved, 'Response ready.'
+
+    def reset(self, saved, scenario, confirmed):
+        if not confirmed or scenario not in SCENARIOS:
+            return 'Choose a scenario and confirm the reset.'
+        thread = self.conversation(saved, current_demo(self.connection))
+        if saved != self.sign(thread):
+            return 'The active run changed. Review the refreshed dashboard before resetting.'
+        self.inventory.reset_scenario(scenario, admin_database_url=self.admin_url)
+        return 'Scenario reset. A new conversation is ready.'
+
+    def advance(self, saved, days):
+        if type(days) not in (int, float) or days <= 0 or days % 1:
+            return 'Enter a positive whole number of days.'
+        thread = self.conversation(saved, current_demo(self.connection))
+        if saved != self.sign(thread):
+            return 'The active run changed. Review the dashboard before advancing the clock.'
+        today = self.inventory.advance_clock(int(days), admin_database_url=self.admin_url)
+        received = self.inventory.receive_due()
+        return f'Clock advanced to {today}. Orders received: {received}.'
+
+
+def build_manager_ui(manager):
+    with gr.Blocks(title='Inventory Manager', analytics_enabled=False) as app:
+        browser = gr.BrowserState()
+        loading = gr.Markdown('Loading the active simulation…')
+        rows = gr.State([])
+        with gr.Column(elem_id='inventory-workspace'):
+            gr.Markdown('# Inventory Manager\nReview the simulation and work with the inventory agent.')
+            with gr.Row():
+                with gr.Column(scale=3, min_width=310):
+                    with gr.Tabs():
+                        with gr.Tab('Overview'):
+                            dashboard = gr.HTML()
+                        with gr.Tab('Inventory'):
+                            gr.Markdown('Demand includes annotated sales. **Out of stock** means zero on hand. '
+                                        '**At risk** means stock remains but a shortage is forecast by the simulated deadline. '
+                                        '**Healthy** means neither condition applies. Forecast horizon is 366 days.')
+                            with gr.Row():
+                                search = gr.Textbox(label='Search by product or SKU')
+                                status = gr.Dropdown(['All', *STATUS], value='All', label='Inventory status')
+                            table = gr.Dataframe(headers=INVENTORY_COLUMNS, interactive=False,
+                                                 datatype=['str', 'str', 'number', 'number', 'number', 'number', 'str', 'str'])
+                        with gr.Tab('Purchase Orders'):
+                            gr.Markdown('One row per order. Consolidated items share the order total.')
+                            orders = gr.Dataframe(headers=ORDER_COLUMNS, interactive=False)
+                        with gr.Tab('Activity Log'):
+                            gr.Markdown('### Conversation tool activity\nEvents appear in execution order. '
+                                        'Review later calls and the chat response for recovery after a failure.')
+                            activity = gr.Dataframe(headers=ACTIVITY_COLUMNS, interactive=False, wrap=True)
+                            gr.Markdown('### Recorded decisions for the current run\nThese are agent findings and may include '
+                                        'supplier message warnings, excluded sales IDs and lead-time overrides.')
+                            decisions = gr.Dataframe(headers=['Simulated date', 'Decision and rationale'], interactive=False, wrap=True)
+                with gr.Column(scale=2, min_width=310, elem_id='inventory-chat'):
+                    chat = gr.Chatbot(label='Inventory assistant', height=430, sanitize_html=True,
+                                      render_markdown=False, buttons=[])
+                    suggestions = gr.Dropdown(SUGGESTIONS, label='Suggested requests', value=None)
+                    request = gr.Textbox(label='Your request', lines=2, max_length=4000)
+                    ordering = gr.Checkbox(label='Allow simulated orders for this request', value=False,
+                                           info='Enable only when your request asks the agent to place orders.')
+                    send = gr.Button('Send request', variant='primary', interactive=False)
+            with gr.Accordion('Simulation controls', open=False):
+                gr.Markdown('Reset starts a new run and clears the current demo state. Advancing the clock receives due orders.')
+                with gr.Row():
+                    scenario = gr.Dropdown(list(SCENARIOS), label='Scenario', value=None)
+                    confirm = gr.Checkbox(label='Confirm reset of the inventory demo', value=False)
+                    reset = gr.Button('Reset scenario', variant='stop', interactive=False)
+                with gr.Row():
+                    days = gr.Number(value=1, label='Days to advance', minimum=1)
+                    advance = gr.Button('Advance clock', interactive=False)
+
+        outputs = [browser, chat, dashboard, rows, table, orders, activity, decisions,
+                   loading, request, ordering, confirm, send, reset, advance]
+
+        def perform(action, saved, query, status_value, prompt='', allow=False, choice=None,
+                    confirmed=False, day_count=1, progress=gr.Progress()):
+            if not manager.lock.acquire(blocking=action == 'load'):
+                return (*[gr.skip()] * 8, 'An operation is already running. Wait for it to finish.',
+                        *[gr.skip()] * 6)
+            try:
+                notice = ''
+                try:
+                    if action == 'send':
+                        saved, notice = manager.send(saved, prompt, allow, progress)
+                    elif action == 'reset':
+                        notice = manager.reset(saved, choice, confirmed)
+                    elif action == 'advance':
+                        notice = manager.advance(saved, day_count)
+                except Exception:
+                    notice = 'The operation was not confirmed. Review the refreshed simulation before retrying.'
+                feedback = gr.update(value='', interactive=True) if action == 'send' and notice == 'Response ready.' else gr.skip()
+                permission = False if action in ('send', 'reset') else gr.skip()
+                confirmation = False if action == 'reset' else gr.skip()
+                try:
+                    signed, history, summary, stock, pos, trace, log = manager.snapshot(saved)
+                except Exception:
+                    return (*[gr.skip()] * 8, 'Could not refresh the simulation. Reload the page before continuing.',
+                            gr.skip(), False, False, gr.update(interactive=False),
+                            gr.update(interactive=False), gr.update(interactive=False))
+                return (signed, history, summary, stock, filter_inventory(stock, query, status_value),
+                        pos, trace, log, notice, feedback, permission, confirmation,
+                        gr.update(interactive=True), gr.update(interactive=True), gr.update(interactive=True))
+            finally:
+                manager.lock.release()
+
+        common = [browser, search, status]
+
+        def load(saved, query, status_value):
+            return perform('load', saved, query, status_value)
+
+        def submit(saved, query, status_value, prompt, allow, progress=gr.Progress()):
+            return perform('send', saved, query, status_value, prompt=prompt or '', allow=allow, progress=progress)
+
+        def reset_run(saved, query, status_value, choice, confirmed):
+            return perform('reset', saved, query, status_value, choice=choice, confirmed=confirmed)
+
+        def advance_run(saved, query, status_value, day_count):
+            return perform('advance', saved, query, status_value, day_count=day_count)
+
+        app.load(load, common, outputs, api_visibility='private', concurrency_limit=None)
+        gr.on([send.click, request.submit], submit, [*common, request, ordering], outputs,
+              api_visibility='private', trigger_mode='once', concurrency_limit=None)
+        reset.click(reset_run, [*common, scenario, confirm], outputs, api_visibility='private', concurrency_limit=None)
+        advance.click(advance_run, [*common, days], outputs, api_visibility='private', concurrency_limit=None)
+        suggestions.input(lambda value: (value or '', False), suggestions, [request, ordering],
+                          api_visibility='private', queue=False)
+        gr.on([search.input, status.input], filter_inventory, [rows, search, status], table,
+              api_visibility='private', queue=False)
+    return app.queue()
+
+
+def launch_manager(manager, *, port=7860):
+    """Bind privately. Colab embeds this port through its authenticated kernel proxy."""
+    app = build_manager_ui(manager)
+    app.launch(server_name='127.0.0.1', server_port=port, share=False, inline=False,
+               prevent_thread_lock=True, show_error=False, quiet=True, css=CSS,
+               theme=gr.themes.Soft(primary_hue='teal', neutral_hue='slate'),
+               ssr_mode=False, mcp_server=False, enable_monitoring=False, footer_links=[])
+    return app
