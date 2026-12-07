@@ -44,3 +44,13 @@ All 29 observed tool calls succeeded. In order by turn:
 3. **Authorized assessment:** `get_supplier_messages`, `list_inventory`, `get_supplier_options`, `predict_stockout`, `reorder_point` twice, `order_total_cost`, `plan_orders`, `log_decision`.
 
 **Live cancellation criterion unmet.** The agent did not call `cancel_purchase_order`. Read-only hosted verification after the final turn found three decision records, 140 reams on hand, 180 on order and $930 still reserved. The run was left on March 2. Budget release and prevention of a cancelled receipt were therefore not exercised in the live run. The disposable-database results above cover those behaviors separately.
+
+### Live follow-up with explicit manager authorization
+
+Continued the same seed-14 run on March 2 without a reset. With simulated writes enabled, the inventory manager explicitly directed cancellation of the same North order because of the reported delay, accepted the shortage risk, and authorized cancellation without a replacement.
+
+- The real agent called `get_supplier_messages`, `list_inventory`, `get_supplier_options`, `cancel_purchase_order`, `list_inventory`, `predict_stockout`, and `log_decision`, in that order. All seven calls succeeded. The fourth decision record explains the cancellation and the manager's authorization. No replacement order was placed.
+- Hosted verification on March 2 showed the order cancelled, budget remaining restored from $19,070 to $20,000, reserved paper quantity and on-order inventory reduced from 180 to zero, and on-hand stock still 140.
+- Advancing one day to the original March 3 due date reported zero receipts. The order still had no receipt date. The March 2 paper sale was 22 reams, leaving 118 on hand, zero on order, and $20,000 available.
+
+**Live follow-up passed.** This verifies cancellation, reservation release, and receipt prevention under explicit manager authorization. The earlier evidence-only assessment declined cancellation as recorded above.
