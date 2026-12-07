@@ -26,4 +26,6 @@ This walkthrough combines daily sales, seeded supplier messages, and cancellatio
 
 The initial suite run exposed a reset failure because the cancelled order still referenced the singleton's old run ID. The migration now keeps a private run registry so the cancelled order and its lines survive reset. The final suite had 45 passed, 0 failed, and 0 skipped, plus 18 passing subtests.
 
-**Live Colab and model run pending.** Record the actual order, dated supplier evidence, tool calls, decision, and dashboard results here after the manual run.
+**Hosted deployment, December 7, 2026.** Supabase recorded migration `20261207203608` on the existing project. The RPC is security-invoker and executable by the service role. Anonymous, authenticated, and PUBLIC execution are denied. Read-only checks before and after deployment showed the same March 1 Disruption run, 2,160 sales records, 297 checkpoints, one decision, and zero orders or order lines. Deployment did not run the reset function.
+
+**Live Colab attempt, December 7, 2026.** The published Task 5 notebook opened and installed its pinned packages. Startup stopped in **Connect using Colab Secrets** when Colab requested access to `SUPABASE_URL` for this notebook revision. The live scenario has no tool calls or results yet. Grant the notebook access to the existing secrets, rerun setup, and follow the seed-14 walkthrough above. Record the actual order, dated evidence, tool calls, and final inventory and receipt results after running it.
