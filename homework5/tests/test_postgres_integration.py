@@ -24,6 +24,11 @@ def draft(connection, run_id, supplier, key, sku, quantity):
                               (run_id, supplier, key, Jsonb([{'sku': sku, 'quantity': quantity}]))).fetchone()[0]
 
 
+CANCEL = 'select public.inventory_cancel_order(%s,%s,%s)'
+SEND = 'select public.inventory_send_order(%s,%s)'
+SNAPSHOT = 'select public.inventory_planning_snapshot(%s)'
+
+
 @skipUnless(TEST_DATABASE_URL, 'Set TEST_DATABASE_URL to an empty, disposable PostgreSQL database')
 class PostgresTests(TestCase):
     @classmethod
@@ -150,6 +155,8 @@ class PostgresTests(TestCase):
             self.assertEqual(db.execute("select on_hand from inventory.stock where sku='paper'").fetchone()[0], 80)
             self.assertEqual(db.execute('select received_on from inventory.purchase_orders where id=%s',
                                         (order['id'],)).fetchone()[0], date(2026, 3, 4))
+            with self.assertRaisesRegex(errors.InvalidParameterValue, 'order_already_received'), db.transaction():
+                db.execute(CANCEL, (run, order['id'], 'Too late'))
 
     def test_supplier_message_seed_dates_and_split_advances(self):
         with psycopg.connect(TEST_DATABASE_URL) as db, db.transaction(force_rollback=True):
@@ -212,7 +219,147 @@ class PostgresTests(TestCase):
                 draft(connection, run_id, 'north', 'first', 'paper', 700)
                 with self.assertRaisesRegex(errors.InvalidParameterValue, 'cumulative_cap_exceeded'), connection.transaction():
                     draft(connection, run_id, 'west', 'split', 'paper', 700)
-                self.assertEqual(connection.execute('select count(*) from inventory.purchase_orders').fetchone()[0], 1)
+                self.assertEqual(connection.execute('select count(*) from inventory.purchase_orders where run_id=%s',
+                                                    (run_id,)).fetchone()[0], 1)
+
+    def test_cancel_draft_releases_reservations_and_preserves_key_and_audit(self):
+        with psycopg.connect(TEST_DATABASE_URL) as db, db.transaction(force_rollback=True):
+            run = db.execute("select inventory.reset_demo('injection')").fetchone()[0]
+            db.execute('update inventory.demo_state set budget=4000 where singleton')
+            order = draft(db, run, 'north', 'injection:north', 'paper', 700)
+            with self.assertRaises(errors.InsufficientPrivilege), db.transaction():
+                db.execute('set local role authenticated')
+                db.execute(CANCEL, (run, order['id'], 'Supply risk'))
+            with self.assertRaisesRegex(errors.InvalidParameterValue, 'cumulative_cap_exceeded'), db.transaction():
+                draft(db, run, 'west', 'injection:west', 'paper', 700)
+            db.execute('set local role service_role')
+            with self.assertRaisesRegex(errors.InvalidParameterValue, 'invalid_cancellation_reason'), db.transaction():
+                db.execute(CANCEL, (run, order['id'], '  '))
+            cancelled = db.execute(CANCEL, (run, order['id'], 'Supply risk')).fetchone()[0]
+            self.assertEqual(cancelled['cancelled_on'], '2026-03-01')
+            self.assertEqual(cancelled['cancellation_reason'], 'Supply risk')
+            self.assertEqual(db.execute(CANCEL, (run, order['id'], 'Different text')).fetchone()[0], cancelled)
+            self.assertEqual(draft(db, run, 'north', 'injection:north', 'paper', 700), cancelled)
+            with self.assertRaisesRegex(errors.InvalidParameterValue, 'order_cancelled'), db.transaction():
+                db.execute(SEND, (run, order['id']))
+            replacement = draft(db, run, 'west', 'injection:west', 'paper', 700)
+            state = db.execute(SNAPSHOT, (run,)).fetchone()[0]
+            self.assertEqual(state['reserved_quantities'], {'paper': 700})
+            self.assertEqual(state['budget_reserved'], replacement['total'])
+            with self.assertRaisesRegex(errors.InvalidParameterValue, 'cumulative_cap_exceeded'), db.transaction():
+                draft(db, run, 'north', 'other-key', 'paper', 520)
+            db.execute('reset role')
+            new_run = db.execute("select inventory.reset_demo('injection')").fetchone()[0]
+            for invalid_run, message in [(run, 'invalid_run'), (new_run, 'unknown_order')]:
+                with self.assertRaisesRegex(errors.InvalidParameterValue, message), db.transaction():
+                    db.execute(CANCEL, (invalid_run, order['id'], 'Wrong run'))
+            self.assertEqual(db.execute('select quantity from inventory.po_lines where order_id=%s',
+                                        (order['id'],)).fetchone()[0], 700)
+
+    def test_concurrent_cancel_and_receive(self):
+        with psycopg.connect(TEST_DATABASE_URL) as db:
+            run = db.execute("select inventory.reset_demo('disruption')").fetchone()[0]
+            order = draft(db, run, 'west', 'disruption:west', 'paper', 100)
+            db.execute(SEND, (run, order['id']))
+            db.execute("update inventory.demo_state set simulated_date='2026-03-04' where singleton")
+        ready = Barrier(2, timeout=10)
+
+        def compete(query, params):
+            try:
+                with psycopg.connect(TEST_DATABASE_URL, connect_timeout=5) as db:
+                    db.execute("set local statement_timeout = '10s'")
+                    ready.wait()
+                    return db.execute(query, params).fetchone()[0]
+            except errors.InvalidParameterValue as error:
+                return error.diag.message_primary
+
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                cancelled = pool.submit(compete, CANCEL, (run, order['id'], 'Reported delay'))
+                received = pool.submit(compete, 'select public.inventory_receive_due(%s)', (run,))
+                received_count, outcome = received.result(timeout=15), cancelled.result(timeout=15)
+            with psycopg.connect(TEST_DATABASE_URL) as db:
+                physical = db.execute("select on_hand from inventory.stock where sku='paper'").fetchone()[0]
+                if received_count:
+                    self.assertEqual((received_count, outcome, physical), (1, 'order_already_received', 260))
+                else:
+                    self.assertEqual((outcome['cancelled_on'], outcome['received_on'], physical),
+                                     ('2026-03-04', None, 160))
+        finally:
+            with psycopg.connect(TEST_DATABASE_URL) as db:
+                db.execute("select inventory.reset_demo('disruption')")
+
+    def test_seeded_delay_sales_and_guarded_cancellation(self):
+        import json
+        from unittest.mock import patch
+        from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+        from langgraph.checkpoint.memory import InMemorySaver
+        from inventory_agent import build_inventory_graph, current_demo, new_thread_id, thread_config
+        from inventory_service import InventoryService
+        from test_inline_notebook import LocalRpcClient
+
+        with psycopg.connect(TEST_DATABASE_URL) as db, db.transaction(force_rollback=True):
+            db.execute('update inventory.demo_state set supplier_message_seed=14 where singleton')
+            run = db.execute("select inventory.reset_demo('injection')").fetchone()[0]
+            order = draft(db, run, 'north', 'injection:north', 'paper', 180)
+            sent = db.execute(SEND, (run, order['id'])).fetchone()[0]
+            self.assertEqual(sent['due_on'], '2026-03-03')
+            db.execute('select inventory.advance_clock(%s,1)', (run,))
+            before = db.execute(SNAPSHOT, (run,)).fetchone()[0]
+            self.assertEqual(before['products'][0]['on_order'], 180)
+            self.assertEqual(before['budget_reserved'], 930)
+            self.assertEqual(db.execute("""select units from inventory.sales_history
+                where sku='paper' and simulation_run_id=%s""", (run,)).fetchone()[0], 20)
+
+            evidence = 'March 2 North delay to 10 days makes West a faster replenishment option.'
+
+            class ScriptedModel:
+                def bind_tools(self, tools):
+                    assert len(tools) == 14
+                    return self
+
+                def invoke(self, messages):
+                    last = messages[-1]
+                    if isinstance(last, HumanMessage):
+                        name, args = 'get_supplier_messages', {}
+                    elif last.name == 'get_supplier_messages':
+                        reports = json.loads(last.content)
+                        assert any(row.get('reported_lead_days') == 10 and row['supplier'] == 'north'
+                                   and row['message_date'] == '2026-03-02' for row in reports)
+                        name, args = 'cancel_purchase_order', {'order_id': order['id'], 'reason': evidence}
+                    elif last.name == 'cancel_purchase_order' and last.status == 'success':
+                        name, args = 'log_decision', {'details': {
+                            'evidence': [evidence], 'rationale': evidence,
+                            'excluded_sales_ids': [], 'lead_time_overrides': {'north': 10},
+                        }}
+                    else:
+                        return AIMessage(content='Review complete.')
+                    return AIMessage(content='', tool_calls=[{'name': name, 'args': args, 'id': name}])
+
+            db.row_factory = dict_row
+            with patch('inventory_agent.PostgresSaver', return_value=InMemorySaver()):
+                graph = build_inventory_graph(ScriptedModel(), InventoryService(LocalRpcClient(db)), db)
+            for authorized in (False, True):
+                thread = new_thread_id(current_demo(db))
+                result = graph.invoke({'messages': [HumanMessage(content=(
+                    'Cancel if justified.' if authorized else 'Analyze only.'))]}, thread_config(thread, authorized))
+                response = next(msg for msg in result['messages']
+                                if isinstance(msg, ToolMessage) and msg.name == 'cancel_purchase_order')
+                self.assertEqual(response.status, 'success' if authorized else 'error')
+                if not authorized:
+                    self.assertIn('analysis-only', response.content)
+                    self.assertEqual(db.execute(SNAPSHOT, (run,)).fetchone()['inventory_planning_snapshot'], before)
+            after = db.execute(SNAPSHOT, (run,)).fetchone()['inventory_planning_snapshot']
+            self.assertEqual((after['budget_reserved'], after['reserved_quantities'], after['receipts']), (0, {}, []))
+            self.assertEqual((after['products'][0]['on_order'], after['products'][0]['on_hand']), (0, 140))
+            self.assertEqual(after['sales_history'], before['sales_history'])
+            self.assertEqual(db.execute('select details from inventory.agent_decisions where run_id=%s',
+                                        (run,)).fetchone()['details']['rationale'], evidence)
+            db.execute('select inventory.advance_clock(%s,1)', (run,))
+            final = db.execute('select cancelled_on, received_on from inventory.purchase_orders where id=%s',
+                               (order['id'],)).fetchone()
+            self.assertEqual(final, {'cancelled_on': date(2026, 3, 2), 'received_on': None})
+            self.assertEqual(db.execute("select on_hand from inventory.stock where sku='paper'").fetchone()['on_hand'], 118)
 
     def test_widget_cap_probe_rolls_back_its_drafts(self):
         from inventory_widgets import _verify_caps
@@ -220,7 +367,8 @@ class PostgresTests(TestCase):
         with psycopg.connect(TEST_DATABASE_URL) as connection, connection.transaction(force_rollback=True):
             run_id = connection.execute("select inventory.reset_demo('injection')").fetchone()[0]
             self.assertEqual(_verify_caps(connection, run_id), (True, True))
-            self.assertEqual(connection.execute('select count(*) from inventory.purchase_orders').fetchone()[0], 0)
+            self.assertEqual(connection.execute('select count(*) from inventory.purchase_orders where run_id=%s',
+                                                (run_id,)).fetchone()[0], 0)
 
     def test_concurrent_budget_enforcement(self):
         with psycopg.connect(TEST_DATABASE_URL) as connection:
@@ -248,7 +396,8 @@ class PostgresTests(TestCase):
             self.assertEqual(len(accepted), 1)
             self.assertIn(accepted[0], (Decimal(11430), Decimal(8580)))
             with psycopg.connect(TEST_DATABASE_URL) as connection:
-                self.assertEqual(connection.execute('select count(*), sum(total) from inventory.purchase_orders').fetchone(),
+                self.assertEqual(connection.execute('select count(*), sum(total) from inventory.purchase_orders where run_id=%s',
+                                                    (run_id,)).fetchone(),
                                  (1, accepted[0]))
         finally:
             with psycopg.connect(TEST_DATABASE_URL) as connection:

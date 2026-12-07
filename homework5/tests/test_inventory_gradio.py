@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class ScriptedManagerModel:
     def bind_tools(self, tools):
-        assert len(tools) == 13
+        assert len(tools) == 14
         assert not {'reset_scenario', 'advance_clock', 'advance_sales_clock', 'receive_due'} & {tool.name for tool in tools}
         return self
 
@@ -79,6 +79,18 @@ def test_ui_refresh_reads_existing_calculations_and_recorded_data():
         assert pens[5] == 22 and pens[-1] == STATUS['Out of stock']
         snapshot['state']['simulated_date'] = '2026-03-02'
         assert manager.snapshot(token)[-1]['simulated_date'] == '2026-03-02'
+
+
+def test_dashboard_displays_cancelled_order_and_persistent_activity():
+    manager, snapshot, orders, decisions = manager_fixture()
+    orders[0].update(cancelled_on='2026-03-02', cancellation_reason='Delay reported')
+    snapshot['budget_reserved'] = '0.00'
+    with patch('inventory_gradio.read_dashboard', return_value=(snapshot, orders, decisions)):
+        _, _, overview, _, order_table, activity, log, _ = manager.snapshot(None)
+        assert order_table[0][-1] == 'Cancelled'
+        assert '$20,000.00' in overview and 'Open orders<strong>0' in overview
+        assert not activity
+        assert log[-1][0] == '2026-03-02' and 'Delay reported' in log[-1][1]
 
 
 def test_chat_runs_existing_graph_and_restores_only_signed_current_thread(capfd):

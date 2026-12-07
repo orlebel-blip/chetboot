@@ -50,6 +50,7 @@ class LocalRpcClient:
         'inventory_planning_snapshot': ('p_run_id',),
         'inventory_create_draft': ('p_run_id', 'p_supplier', 'p_key', 'p_lines'),
         'inventory_send_order': ('p_run_id', 'p_order_id'),
+        'inventory_cancel_order': ('p_run_id', 'p_order_id', 'p_reason'),
         'inventory_record_decision': ('p_run_id', 'p_details'),
     }
 
@@ -141,7 +142,8 @@ def first_process():
             lambda _: AIMessage(content='Simulated West order sent.'),
         ])
         graph = app.build_inventory_graph(model, service, connection)
-        assert len(model.tools) == 13 and not {'reset_scenario', 'advance_clock', 'receive_due'} & model.tools
+        assert len(model.tools) == 13 + ('cancel_purchase_order' in app.ORDER_TOOLS)
+        assert not {'reset_scenario', 'advance_clock', 'receive_due'} & model.tools
         trace = StringIO()
         with redirect_stdout(trace):
             app.run_turn(graph, connection, thread, 'Analyze the supplier delay.')
@@ -272,9 +274,9 @@ class NotebookTests(TestCase):
         from inventory_service import InventoryService
 
         tools = InventoryService(object()).model_tools()
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 14)
         self.assertEqual(sum(t.description.startswith('Read-only') for t in tools), 10)
-        self.assertEqual(sum(t.description.startswith('Database write') for t in tools), 3)
+        self.assertEqual(sum(t.description.startswith('Database write') for t in tools), 4)
         for tool in tools:
             schema = tool.args_schema.model_json_schema()
             self.assertTrue(all(p.get('description') for p in schema['properties'].values()), tool.name)

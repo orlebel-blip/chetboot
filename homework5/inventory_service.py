@@ -464,6 +464,13 @@ class InventoryService:
         """Database write. Mark an existing draft as sent in the simulation only when the user requests replenishment. Repeating the same order UUID keeps its original send and due dates. Does not contact real suppliers or receive inventory."""
         return self._display_order(self._rpc('inventory_send_order', p_run_id=self._current_run(), p_order_id=order_id))
 
+    def cancel_purchase_order(self,
+                              order_id: Annotated[str, Field(description='Exact UUID of an existing draft or sent, unreceived order in the current run.')],
+                              reason: Annotated[str, Field(min_length=1, max_length=1000, description='Explain the evidence and inventory rationale supporting this authorized simulated cancellation. Do not include credentials.')]) -> dict:
+        """Database write. Cancel an existing draft or sent, unreceived simulated order only when the user authorizes the write and the evidence supports it. Releases reservations and preserves the order for audit. Repeating the UUID preserves the original cancellation."""
+        return self._display_order(self._rpc('inventory_cancel_order', p_run_id=self._current_run(),
+                                             p_order_id=order_id, p_reason=reason))
+
     @staticmethod
     def _display_order(order: dict) -> dict:
         return order | {field: _money(_decimal(order[field])) for field in ('merchandise', 'order_fee', 'shipping', 'total')}
@@ -508,6 +515,7 @@ class InventoryService:
         methods = (self.list_inventory, self.get_sales_history, self.get_supplier_options, self.get_supplier_messages,
                    self.estimate_demand, self.calculate_eoq, self.reorder_point, self.predict_stockout,
                    self.order_total_cost, self.plan_orders, self.create_purchase_order, self.send_purchase_order,
+                   self.cancel_purchase_order,
                    self.log_decision)
         tools = []
         for method in methods:

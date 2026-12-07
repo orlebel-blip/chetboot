@@ -94,7 +94,7 @@ print('OpenAI tool calling and the deployed inventory checkpoint schema are read
 ## Exercise 2 · Inventory Manager
 
 Choose **Runtime → Run all** to set up the private dashboard.
-Apply the Task 2 and Task 3 migrations in the existing Supabase project before running this notebook.
+Apply the Task 2, Task 3 and Task 5 migrations in the existing Supabase project before running this notebook.
 
 Use **Reload dashboard** inside the private Gradio panel to reload the dashboard only.
 Use the same browser profile and running Colab session to restore the conversation.
@@ -116,6 +116,8 @@ if not db.execute("select to_regprocedure('inventory.advance_clock_with_sales(uu
     raise RuntimeError('Apply migrations/20261206190000_inventory_sales_over_time.sql to the existing Supabase project first.')
 if not db.execute("select to_regclass('inventory.generated_supplier_messages') is not null as ready").fetchone()['ready']:
     raise RuntimeError('Apply migrations/20261207090000_inventory_supplier_messages.sql to the existing Supabase project first.')
+if not db.execute("select to_regprocedure('public.inventory_cancel_order(uuid,uuid,text)') is not null as ready").fetchone()['ready']:
+    raise RuntimeError('Apply migrations/20261207120000_inventory_order_cancellation.sql to the existing Supabase project first.')
 
 def colab_proxy_origin(port):
     # Keep proxy tokens and fragments in the browser.

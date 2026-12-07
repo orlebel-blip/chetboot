@@ -87,7 +87,8 @@ def read_dashboard(connection):
             where simulation_run_id = %s
         """, (run_id,)).fetchone()['total']
         orders = connection.execute("""
-            select id, supplier, payload, total, created_on, sent_on, due_on, received_on
+            select id, supplier, payload, total, created_on, sent_on, due_on, received_on,
+                   cancelled_on, cancellation_reason
             from inventory.purchase_orders where run_id = %s order by created_on, id
         """, (run_id,)).fetchall()
         decisions = connection.execute("""
@@ -133,6 +134,7 @@ def order_rows(snapshot, orders):
              ', '.join(f"{line['sku']} × {line['quantity']}" for line in order['payload']),
              f"${order['total']:,.2f}", str(order['created_on']), str(order['sent_on'] or ''),
              str(order['due_on'] or ''),
+             'Cancelled' if order.get('cancelled_on') else
              'Received' if order['received_on'] else 'Sent' if order['sent_on'] else 'Draft']
             for order in orders]
 
@@ -196,7 +198,7 @@ def overview(snapshot, inventory, orders, findings, redact):
         ('Remaining budget', f"${budget - used:,.2f}"),
         ('Total budget', f"${budget:,.2f}"),
         ('Budget used', f"${used:,.2f}"),
-        ('Open orders', sum(row[-1] != 'Received' for row in orders)),
+        ('Open orders', sum(row[-1] in {'Draft', 'Sent'} for row in orders)),
         ('Out of stock', sum(row[-1] == STATUS['Out of stock'] for row in inventory)),
         ('At risk of stockout', sum(row[-1] == STATUS['At risk'] for row in inventory)),
         ('Unmet demand this run', snapshot.get('total_unmet_demand', 0)),
@@ -317,6 +319,13 @@ class ManagerSession:
                 for msg in messages if isinstance(msg, HumanMessage) or
                 (isinstance(msg, AIMessage) and not msg.tool_calls and message_text(msg.content))]
         inventory = inventory_rows(snapshot)
+        cancellations = [
+            [str(order['cancelled_on']), self.redact(json.dumps({
+                'event': 'Purchase order cancelled', 'order_id': str(order['id']),
+                'supplier': order['supplier'], 'reason': order['cancellation_reason'],
+            }))]
+            for order in orders if order.get('cancelled_on')
+        ]
         orders = order_rows(snapshot, orders)
         findings = []
         for row in decisions:
@@ -329,7 +338,8 @@ class ManagerSession:
         decisions = [[str(row['decided_on']), self.redact(json.dumps(row['details'], indent=2, default=str))]
                      for row in decisions]
         return (self.sign(thread), chat, overview(snapshot, inventory, orders, findings[-4:], self.redact),
-                inventory, orders, activity_rows(messages, self.descriptions, self.redact), decisions,
+                inventory, orders, activity_rows(messages, self.descriptions, self.redact),
+                sorted(decisions + cancellations, key=lambda row: row[0]),
                 snapshot['state'])
 
     def send(self, saved, prompt, allow_replenishment, progress):
@@ -429,7 +439,7 @@ def build_manager_ui(manager):
                             gr.Markdown('### Conversation tool activity\nEvents appear in execution order. '
                                         'Review later calls and the chat response for recovery after a failure.')
                             activity = gr.HTML()
-                            gr.Markdown('### Recorded decisions for the current run\nThese are agent findings and may include '
+                            gr.Markdown('### Recorded decisions and cancellations for the current run\nAgent findings may include '
                                         'supplier message warnings, excluded sales IDs and lead-time overrides.')
                             decisions = gr.HTML()
                 with gr.Column(scale=2, min_width=310, elem_id='inventory-chat'):
@@ -439,7 +449,7 @@ def build_manager_ui(manager):
                     suggestions = gr.Dropdown(SUGGESTIONS, label='Suggested requests', value=None)
                     request = gr.Textbox(label='Your request', lines=2, max_length=4000)
                     ordering = gr.Checkbox(label='Allow simulated orders for this request', value=False,
-                                           info='Enable only when your request asks the agent to place orders.')
+                                           info='Enable only when your request authorizes placing or cancelling simulated orders.')
                     send = gr.Button('Send request', variant='primary', interactive=False)
                     chat_feedback = gr.HTML(action_status(''), elem_id='chat-feedback')
 

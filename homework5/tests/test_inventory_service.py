@@ -204,7 +204,8 @@ class InventoryTests(TestCase):
 
     def test_structured_tools_and_validated_rpc_only(self):
         tools = {tool.name: tool for tool in self.service.model_tools()}
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 14)
+        self.assertEqual(set(tools['cancel_purchase_order'].args), {'order_id', 'reason'})
         for hidden in ('reset_scenario', 'receive_due', 'advance_clock'):
             self.assertNotIn(hidden, tools)
         tool = tools['create_purchase_order']
