@@ -147,6 +147,8 @@ class InventoryTests(TestCase):
         plan = self.service.plan_orders()
         self.assertEqual(plan['orders'][0]['supplier'], 'west')
         self.assertEqual(plan['orders'][0]['expected_arrival'], '2026-03-04')
+        self.assertEqual(plan['orders'][0]['lines'][0]['quantity'], 180)
+        self.assertEqual(plan['planned_total'], '1018.00')
         self.assertFalse(plan['decisions'][0]['pre_delivery_gap'])
         self.assertEqual(self.service.get_supplier_options('paper')[0]['lead_days'], 2)
         # With no stock, even the fastest supplier leaves a gap.
@@ -172,6 +174,33 @@ class InventoryTests(TestCase):
         self.assertEqual(decision['target_quantity'], 100)
         self.assertEqual(decision['selected_quantity'], 100)
         self.assertFalse(decision['pre_delivery_gap'])
+
+    def test_late_receipt_does_not_mask_reorder_point(self):
+        self.snapshot['products'][0].update(on_hand=80, on_order=200)
+        self.snapshot['receipts'] = [{'sku': 'paper', 'due_on': '2026-03-12', 'quantity': 200}]
+        result = self.service.reorder_point('paper', 'west')
+        self.assertEqual(result['effective_lead_days'], 3)
+        self.assertEqual(result['stockout_date'], '2026-03-05')
+        self.assertEqual(result['inventory_position_by_lead_time'], 80)
+        self.assertEqual(result['inventory_position'], 280)
+        self.assertTrue(result['should_reorder'])
+
+    def test_budget_warning_for_receipts_late_or_after_deadline(self):
+        self.snapshot['products'] = self.snapshot['products'][:1]
+        self.snapshot['products'][0]['on_order'] = 200
+        self.snapshot['budget_reserved'] = '19700.00'
+        for due_on, uncovered in [('2026-03-12', 60), ('2026-03-16', 180)]:
+            with self.subTest(due_on=due_on):
+                self.snapshot['receipts'] = [{'sku': 'paper', 'due_on': due_on, 'quantity': 200}]
+                plan = self.service.plan_orders()
+                decision = plan['decisions'][0]
+                self.assertEqual(plan['available_budget'], '300.00')
+                self.assertEqual(decision['selected_quantity'], 0)
+                self.assertEqual(decision['uncovered_quantity'], uncovered)
+                self.assertEqual(decision['remaining_stockout'], '2026-03-09')
+                self.assertTrue(decision['pre_delivery_gap'])
+                self.assertIn('covers less than the deadline needs', decision['warnings'][0])
+                self.assertIn(due_on, decision['warnings'][1])
 
     def test_structured_tools_and_validated_rpc_only(self):
         tools = {tool.name: tool for tool in self.service.model_tools()}

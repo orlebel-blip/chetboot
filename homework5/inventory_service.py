@@ -289,14 +289,22 @@ class InventoryService:
                                for cost, qty, _ in candidates]}
 
     def reorder_point(self, sku: SKU, supplier: SupplierCode, exclude_sales_ids: SalesExclusions = None) -> dict:
-        """Read-only. Compare inventory position (on hand plus on order) with forecast demand over the supplier's effective lead time plus safety stock. Use predict_stockout for a projected shortage date."""
+        """Read-only. Compare stock and receipts due within the supplier's effective lead time against forecast demand plus safety stock. Flag shortages before replenishment and report total inventory position separately."""
         snapshot = self._snapshot()
         product = self._product(snapshot, sku)
         lead = self._offer(snapshot, supplier, sku)['effective_lead_days']
-        daily = self._demand(snapshot, sku, exclude_sales_ids)['daily_demand']
-        point = daily * lead + product['safety_stock']
+        today = date.fromisoformat(snapshot['state']['simulated_date'])
+        arrival = today + timedelta(days=lead)
+        demand = self._demand(snapshot, sku, exclude_sales_ids)
+        point_units = demand['units'] * lead + product['safety_stock'] * 90
+        receipts = self._receipts(snapshot, sku, today)
+        lead_time_stock = product['on_hand'] + sum(qty for day, qty in receipts.items() if day <= arrival)
+        stockout = self._stockout(today, product['on_hand'], demand['units'], receipts)
         position = product['on_hand'] + product['on_order']
-        return {'reorder_point': point, 'inventory_position': position, 'should_reorder': position <= point,
+        return {'reorder_point': Decimal(point_units) / 90, 'inventory_position': position,
+                'inventory_position_by_lead_time': lead_time_stock,
+                'stockout_date': stockout.isoformat() if stockout else None,
+                'should_reorder': lead_time_stock * 90 <= point_units or (stockout is not None and stockout < arrival),
                 'effective_lead_days': lead, 'safety_stock': product['safety_stock']}
 
     @staticmethod
@@ -396,7 +404,6 @@ class InventoryService:
             decision = {'sku': sku, 'stockout_without_new_order': stockout.isoformat(), 'target_quantity': target}
             if not choices:
                 decisions.append(decision | {'selected_quantity': 0, 'uncovered_quantity': target,
-                                             'remaining_stockout': stockout.isoformat(),
                                              'reason': 'No feasible replenishment by the deadline under budget, cap and supplier constraints'})
                 continue
             score, offer, quote, quantity, additional = min(choices, key=lambda choice: choice[0])
@@ -418,15 +425,29 @@ class InventoryService:
         forecast_by_sku = {sku: (product, demand_units, receipts)
                            for _, sku, product, demand_units, receipts, _ in ranked}
         for decision in decisions:
-            if not decision['selected_quantity']:
-                continue
             product, demand_units, receipts = forecast_by_sku[decision['sku']]
-            decision['expected_arrival'] = quotes[decision['supplier']]['expected_arrival']
-            arrival = date.fromisoformat(decision['expected_arrival'])
-            scheduled = receipts | {arrival: receipts.get(arrival, 0) + decision['selected_quantity']}
+            scheduled = receipts.copy()
+            arrival = None
+            if decision['selected_quantity']:
+                decision['expected_arrival'] = quotes[decision['supplier']]['expected_arrival']
+                arrival = date.fromisoformat(decision['expected_arrival'])
+                scheduled[arrival] = scheduled.get(arrival, 0) + decision['selected_quantity']
             gap = self._stockout(today, product['on_hand'], demand_units, scheduled)
             decision['remaining_stockout'] = gap.isoformat() if gap else None
-            decision['pre_delivery_gap'] = bool(gap and gap < arrival)
+            next_delivery = min((day for day in scheduled if gap and day > gap), default=None)
+            replenishment = arrival or next_delivery
+            decision['pre_delivery_gap'] = bool(
+                gap and gap <= deadline and replenishment and gap < replenishment)
+            warnings = []
+            if decision['uncovered_quantity']:
+                warnings.append(
+                    f"Planned quantity covers less than the deadline needs by {decision['uncovered_quantity']} units.")
+            if gap and gap <= deadline:
+                warning = f"Projected shortage on {gap.isoformat()}."
+                if next_delivery:
+                    warning += f" The delivery on {next_delivery.isoformat()} cannot cover that earlier shortage."
+                warnings.append(warning)
+            decision['warnings'] = warnings
         return {'strategy': 'Urgency first, with supplier grouping and pack-sized budget adjustments',
                 'deadline': deadline.isoformat(), 'available_budget': _money(budget), 'planned_total': _money(reserved),
                 'remaining_budget': _money(budget - reserved), 'orders': list(quotes.values()), 'decisions': decisions}
