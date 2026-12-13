@@ -116,7 +116,7 @@ Our proposed tools are:
 **DeepWiki:**
 
 - `read_wiki_structure`
-- `ask_question`
+- `ask_wiki_question`
 
 **Tavily:**
 
@@ -398,6 +398,11 @@ the suite. Do not use model calls to choose tools. Stop on mismatches or catalog
 Keep the approved graph, message objects, model, memory, limit, policy and six invocations unchanged.
 
 ## Acceptance and revision history
+
+- Colab discovery identified DeepWiki's focused repository Q&A tool as `ask_wiki_question`.
+  Use that advertised name for selection and repository/question input validation.
+- Display the compiled graph in a dedicated cell after discovery and before the paid suite,
+  even when APPROVE_PAID_SUITE is False, so its routing can be checked without model calls.
 
 Print both catalogs before selection. Render the compiled graph and save outputs after authorized execution.
 For submission verify public GitHub and Colab access, three signed-out trace links and all six answers.
