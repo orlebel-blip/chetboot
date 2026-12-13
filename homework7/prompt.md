@@ -31,7 +31,7 @@ Present your preliminary review in Hebrew, using concise explanations.
 
 If the assignment file cannot be located or read, stop and inform me.
 
-Review completed. Implementation approved. Paid execution and Git publication remain pending.
+Review completed. Implementation approved. The user runs the notebook in Colab.
 
 ## 2. Token and cost efficiency
 
@@ -47,7 +47,7 @@ During development:
 - Do not repeat the full specification in your responses.
 - Keep explanations concise and focus on actual issues and decisions.
 - Avoid unnecessary API calls, repeated executions, and redundant tests.
-- Do not execute paid API calls before receiving my approval.
+- Codex must not execute paid API calls.
 
 During agent execution:
 
@@ -391,14 +391,12 @@ The lecturer's original assignment remains the primary source of truth. Prelimin
 Implementation and the three focused fixes are approved. Stop and consult the user before resolving
 any new contradiction, compatibility issue, missing requirement or architectural change.
 Never silently substitute a library, connector, model or graph component. Consult before changing tools.
-Keep APPROVE_PAID_SUITE = False until explicit authorization. No paid calls, additional tests,
-commits or pushes without the corresponding approval. Report changes and limitations concisely in Hebrew.
+Colab Run all must automatically run, display and trace all six requests without manual confirmation. Report changes and limitations concisely in Hebrew.
 
 Use DeepWiki for repository knowledge, architecture and license evidence. Use Tavily for
 repository discovery, current releases, news, security and targeted page verification.
 Read both live catalogs before selection. Match server and tool identity, check input shapes
-and manually compare actual descriptions and schemas with the printed rationales before enabling
-the suite. Do not use model calls to choose tools. Stop on mismatches or catalog changes.
+and display actual descriptions, schemas and selection rationales. Do not use model calls to choose tools. Stop on mismatches or catalog changes.
 Keep the approved graph, message objects, model, memory, limit, policy and six invocations unchanged.
 
 ## Acceptance and revision history
@@ -406,7 +404,7 @@ Keep the approved graph, message objects, model, memory, limit, policy and six i
 - Colab discovery identified DeepWiki's focused repository Q&A tool as `ask_wiki_question`.
   Use that advertised name for selection and repository/question input validation.
 - Display the compiled graph in a dedicated cell after discovery and before the paid suite,
-  even when APPROVE_PAID_SUITE is False, so its routing can be checked without model calls.
+  so its routing can be checked before model calls.
 
 Print both catalogs before selection. Render the compiled graph and save outputs after authorized execution.
 For submission verify public GitHub and Colab access, three signed-out trace links and all six answers.
@@ -418,12 +416,17 @@ Keep the submission free of secrets. Do not commit or push without explicit appr
 - Add workspace and trace delivery checks after the project was missing from LangSmith.
 - Verify inaccessible repositories via Tavily because missing wiki coverage is inconclusive.
 - Restrict initial testing to the mandatory cases to control cost. Use ansible/ansible for the license case.
-- Gate paid execution separately so catalog review can happen first.
+- Remove the manual execution gate so Run all completes the required suite after automatic validation.
 - Filter trace copies including metadata, events and errors to reduce credential exposure while retaining
   thread IDs, timings, usage, arguments, results and error status. Inspect private traces before sharing.
 - Replace keyword-only selection with input checks and human review to detect incompatible tools.
 - Restore implementation authority and source responsibilities omitted from the earlier draft.
-- Record future trace-driven edits here with the evidence and reason. None made yet.
+- To resolve ambiguous bare names, compare registry and documentation source links with GitHub.
+  For httpx, verify encode/httpx against PyPI and official HTTPX documentation, explain the
+  selection after the verdict and complete the review. Ask only if evidence remains ambiguous.
+- In response to reported empty searches, drop restrictive terms or switch sources instead of
+  repeating equivalent queries. Use tavily_extract on known authoritative URLs when snippets
+  fall short. State remaining uncertainty because missing results cannot establish absence.
 
 For A, report server and tool order, concurrency, slowest step and duration, total tokens and cost.
 For B, inspect the first model input and show where the shared thread is visible.
