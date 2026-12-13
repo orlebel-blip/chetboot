@@ -35,7 +35,7 @@ Review completed. Implementation approved. Paid execution and Git publication re
 
 ## 2. Token and cost efficiency
 
-Minimize unnecessary token consumption throughout development and agent execution without compromising any lecturer requirement.
+Token savings apply to Codex development only. Do not cap the agent's research to save API tokens.
 
 During development:
 
@@ -54,7 +54,7 @@ During agent execution:
 - Prefer focused MCP queries over large information requests.
 - Avoid retrieving entire repositories or complete wiki contents.
 - Request only information relevant to the user's question.
-- Limit search results and extracted content when supported by the MCP tools.
+- Gather sufficient evidence for each requirement without a fixed result cap.
 - Avoid duplicate tool calls when sufficient information is already available.
 - Reuse relevant conversation context when appropriate, while verifying time-sensitive information when necessary.
 - Stop calling tools once sufficient evidence has been collected.
@@ -267,7 +267,7 @@ These decisions take precedence over earlier proposals.
 - Keep the asynchronous model node and `await graph.ainvoke(...)`.
 - Use exactly `openai:gpt-6-luna`.
 - Use the lecturer's required `MCPAdapter` connector.
-- Set an initial `recursion_limit` of 12.
+- Set `recursion_limit` to 25 for each invocation.
 - Handle recursion-limit errors gracefully without automatic retries.
 - Discover both MCP servers' actual tools before finalizing the selection.
 - Keep the four proposed tools if their actual descriptions support our decisions.
@@ -319,6 +319,11 @@ Enable tracing for every execution under the exact project name `library-scout`.
 
 Include thread IDs in tracing metadata.
 
+Before paid calls, check or create the project and display its workspace ID. Use the key's workspace
+or set WORKSPACE_ID for a multi-workspace key. Use the same redacting client for the explicit
+LangChain tracer and tracing_context. Flush and check all six root run IDs in the project.
+Report unconfirmed runs without repeating model calls.
+
 Use LangSmith to inspect model calls, tool calls, arguments, results, execution order, parallel execution, duration, token usage, and cost.
 
 Do not add technical tracing information to the 200-word library review.
@@ -342,11 +347,10 @@ Use five distinct thread IDs, with the review and its follow-up sharing the same
 
 Do not execute additional paid tests without my approval.
 
-Minimize token consumption:
+Maintain research quality:
 
 - Prefer focused MCP queries.
 - Avoid retrieving entire wiki contents.
-- Limit search results and extracted content when supported.
 - Avoid duplicate tool calls.
 - Reuse relevant conversation context.
 - Stop tool execution when sufficient evidence is available.
@@ -409,7 +413,9 @@ For submission verify public GitHub and Colab access, three signed-out trace lin
 Keep the submission free of secrets. Do not commit or push without explicit approval.
 
 - Dan's Try first rule covers immature versions and unresolved vulnerabilities while preserving Maya's exclusions.
-- Cap graph steps at 12 to allow about five tool rounds and bound loops.
+- Raise the step limit from 12 to 25 after the first Colab review reached the limit.
+- Remove the three-result cap because the token-saving instruction applies to Codex.
+- Add workspace and trace delivery checks after the project was missing from LangSmith.
 - Verify inaccessible repositories via Tavily because missing wiki coverage is inconclusive.
 - Restrict initial testing to the mandatory cases to control cost. Use ansible/ansible for the license case.
 - Gate paid execution separately so catalog review can happen first.
