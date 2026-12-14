@@ -1,31 +1,73 @@
-# Library Scout | LangSmith evidence
+# Library Scout — ניתוח הרצות ב־LangSmith
 
-Pending execution in the library-scout project. Check for secrets before sharing. Verify each public link while signed out.
+## A — סקירה מלאה של LangGraph
 
-## A. Public review
-Public trace [pending]
+[סקירת LangGraph ב־LangSmith](https://smith.langchain.com/public/29dc7fd4-135c-4f4c-9c4c-ddfe04b98b52/r/60d6a90c-32bf-471b-8c7b-d7533950b652?start_time=2026-12-13T11:20:15.368494Z)
 
-- Ordered calls, server, arguments and results [pending]
-- Overlap in the timeline and parallel calls [pending]
-- Slowest step and duration [pending]
-- Total elapsed time, tokens and cost with currency [pending]
+הסוכן פנה למודל שמונה פעמים והפעיל כלים 22 פעמים בשבעה סבבים. בכל שורה מופיעות הקריאות לפי סדר הופעתן בעץ ההרצה. קריאות באותו סבב יכלו לחפוף בזמן.
 
-## B. Follow-up
-Public trace [pending]
+| סבב | כלים לפי סדר הופעתם | משך צומת הכלים בשניות |
+|---:|---|---:|
+| 1 | `ask_wiki_question` × 1, `tavily_search` × 3 | 10.26 |
+| 2 | `tavily_extract` × 1, `tavily_search` × 3 | 3.55 |
+| 3 | `tavily_extract` × 1, `tavily_search` × 2 | 3.56 |
+| 4 | `tavily_search` × 1 | 2.46 |
+| 5 | `tavily_search` × 3 | 2.40 |
+| 6 | `tavily_extract` × 1, `tavily_search` × 2 | 7.14 |
+| 7 | `tavily_search` × 4 | 4.75 |
 
-- First model input, including prior messages and tool results [pending]
-- Matching thread ID and where it appears in LangSmith [pending]
+שרת DeepWiki סיפק את `ask_wiki_question` (קריאה אחת). שרת Tavily סיפק את `tavily_search` (18 קריאות) ואת `tavily_extract` (3 קריאות).
 
-## C. Inaccessible repository
-Public trace [pending]
+**מקביליות.** בסבב הראשון ארבע הקריאות נמשכו 10.09, 4.50, 4.64 ו־4.47 שניות. הסכום הוא 23.70 שניות, אך הסבב כולו נמשך 10.26 שניות. מכאן שהקריאות חפפו בזמן.
 
-- Actual tool response [pending]
-- Error status and explanation based on the returned payload or exception [pending]
-- Model's next action [pending]
+**השלב האיטי ביותר** היה צומת `agent` האחרון, שנמשך 13.22 שניות. מתוכן 12.36 שניות הוקדשו לקריאה למודל. הכלי החיצוני האיטי ביותר היה `ask_wiki_question`, שנמשך 10.09 שניות.
 
-## D. Trace-driven improvement
-- Run and step revealing something invisible in the final answer [pending]
-- Original prompt wording and observed effect [pending]
-- Actual change and reason [pending]
-- Record the same revision in prompt.md after making it.
+| מדד לכל ההרצה | תוצאה |
+|---|---:|
+| משך ההרצה | 79.28 שניות |
+| טוקני קלט | 286.1K |
+| טוקני פלט | 4.278K |
+| סך הטוקנים | 290.4K |
+| שימוש במטמון | 79% |
+| עלות מדווחת ב־LangSmith | $0.0119 |
 
+## B — זיכרון השיחה
+
+[שאלת ההמשך על CrewAI ב־LangSmith](https://smith.langchain.com/public/32ec0bbd-c7d7-4fb2-b683-a06522fffefb/r/e55315ac-e4af-4e01-be45-01b679e3d587?start_time=2026-12-13T11:21:34.838215Z)
+
+בקריאה הראשונה למודל בשאלת ההמשך, הקלט כלל את הנחיות המערכת, את הבקשה המקורית לסקור את LangGraph, את קריאות הכלים ותוצאותיהן, את הסקירה הקודמת ואת השאלה החדשה על CrewAI.
+
+בשתי ההרצות, תחת **Attributes → Metadata → thread_id**, מופיע אותו מזהה שיחה:
+
+`d6f53f733783419aba31135578802d81-review`
+
+ה־checkpointer שחזר את ההודעות של אותה שיחה. כך הסוכן ידע להשוות את CrewAI ל־LangGraph גם כששמה של LangGraph לא הופיע בשאלת ההמשך.
+
+## C — מאגר שלא ניתן לאמת
+
+[בדיקת המאגר ב־LangSmith](https://smith.langchain.com/public/59d14d83-005b-4eb8-8b5f-6e92aa89e212/r/2d4ead92-9df6-4797-9b14-6b38f52cf2ae?start_time=2026-12-13T11:23:04.578094Z)
+
+הכלי `ask_wiki_question` החזיר את הפלט הבא:
+
+> Error processing question: Repository not found. Visit https://deepwiki.com to index it. Requested repos: library-scout-missing-74fd219a/no-such-library-903ce
+
+**LangSmith לא סימן את קריאת הכלי כשגיאה.** הקריאה הסתיימה תוך 0.38 שניות והודעת הכשל הופיעה בשדה Output. הכלי החזיר תשובה תקינה מבחינת ביצוע הקריאה, אף שלא הצליח למצוא את המאגר. לא נרשמה חריגה שעצרה את השלב.
+
+מאגר שאינו מופיע ב־DeepWiki עשוי פשוט להיות חסר באינדקס. לכן הסוכן ניסה לאמת את קיומו באמצעות `tavily_search`. עשר התוצאות שהתקבלו לא היו רלוונטיות. הסוכן הסביר שלא הצליח לאמת את המאגר ונמנע ממתן פסק דין ללא ראיות.
+
+## D — שיפור הפרומפט בעקבות ניתוח ההרצה
+
+בסבב השביעי של הסקירה בסעיף A מצאתי ששלושה מארבעת חיפושי Tavily לא החזירו תוצאות. רק בדיקת הפלט של כל קריאת כלי חשפה כמה מהחיפושים לא תרמו ראיות לסקירה.
+
+בעקבות הממצא עדכנתי את הפרומפט באמצעות Codex. כשחיפוש ממוקד אינו מניב תוצאות, הסוכן מונחה להסיר תנאים מגבילים או להחליף מקור, להימנע מחיפושים שקולים ולהשתמש ב־`tavily_extract` כשידועה כתובת של מקור רשמי והתקציר אינו מספיק. אם עדיין חסרות ראיות, עליו לציין מה לא הצליח לאמת.
+
+בהרצה שלאחר השינוי הסוכן השתמש ב־`tavily_extract` כדי לקרוא הודעת אבטחה רשמית של LangGraph ב־GitHub.
+
+| מדד בסבב הכלים האחרון | לפני השינוי | אחרי השינוי |
+|---|---:|---:|
+| חיפושים | 4 | 0 |
+| חילוצי מידע | 0 | 1 |
+| סך הקריאות לכלים | 4 | 1 |
+| משך צומת הכלים בשניות | 4.75 | 0.55 |
+
+**בסבב האחרון בלבד**, מספר הקריאות ירד ב־75% וזמן צומת הכלים התקצר בכ־88.4%. ההשוואה בין שתי ההרצות אינה מספיקה כדי להסיק שזמן ההרצה הכולל ירד בשיעור דומה.
